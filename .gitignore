@@ -36,7 +36,5 @@ build/
 # uv
 uv.lock
 
-# Local planning / assistant workspace
-improvements.md
-tasks.md
-.claude/
+# Local notes
+/todo/

@@ -3,12 +3,7 @@ DebateMoi — Agent Definitions & State Schema
 =============================================
 Defines the DebateState, Pro/Con/Judge node functions, budget guard, and router.
 
-Models:
-  - Pro & Con agents: DeepSeek V4 (cost-efficient, strong reasoning)
-  - Judge: GPT-4o-mini (excellent structured JSON output)
-
-You can swap models by changing the model name below. For stronger reasoning,
-try "claude-3-7-sonnet" (Anthropic) or "gpt-4o" (OpenAI).
+DeepSeek handles both sides of the debate. OpenAI evaluates the transcript.
 """
 
 import json
