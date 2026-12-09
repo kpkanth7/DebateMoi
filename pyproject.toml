@@ -10,6 +10,7 @@ dependencies = [
     "langchain-openai>=1.2.1",
     "langgraph>=1.1.9",
     "langgraph-checkpoint-sqlite>=3.0.3",
+    "langsmith>=0.7.36",
     "python-dotenv>=1.2.2",
     "streamlit>=1.56.0",
 ]

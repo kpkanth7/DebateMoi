@@ -33,8 +33,5 @@ dist/
 build/
 *.egg-info/
 
-# uv
-uv.lock
-
 # Local notes
 /todo/
