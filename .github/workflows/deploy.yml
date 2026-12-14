@@ -1,0 +1,102 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    services:
+      cosmos:
+        image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator@sha256:84c17aaea89478e4bad9a6136ef3980952c4e19d482d82306c8d756127082c37
+        env:
+          PROTOCOL: https
+        ports:
+          - 18081:8081
+          - 18080:8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.7"
+          python-version: "3.11"
+      - name: Run tests
+        run: |
+          uv sync --locked --extra azure
+          uv run --locked --extra azure python -m unittest discover
+          curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors http://localhost:18080/ready
+          openssl s_client -showcerts -connect localhost:18081 -servername localhost </dev/null 2>/dev/null |
+            sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' > "$RUNNER_TEMP/cosmos.pem"
+          test -s "$RUNNER_TEMP/cosmos.pem"
+          uv run --locked --extra azure python -m tests.cosmos_integration "$RUNNER_TEMP/cosmos.pem"
+
+  publish:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish production image
+        id: image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx build --platform linux/amd64 --target production --push \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag "$image:$GITHUB_SHA" --metadata-file "$RUNNER_TEMP/image.json" .
+          digest="$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$RUNNER_TEMP/image.json")"
+          printf 'image=%s@%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency:
+      group: debatemoi-azure-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that this push is still current
+        id: current
+        run: |
+          head="$(git ls-remote origin refs/heads/main | cut -f 1)"
+          test -n "$head"
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'A newer push is already on main.'
+          fi
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        if: steps.current.outputs.deploy == 'true'
+        with:
+          client-id: ${{ vars.AZURE_DEPLOY_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Deploy image and verify HTTPS
+        if: steps.current.outputs.deploy == 'true'
+        env:
+          AZURE_CONTAINER_APP_ID: ${{ vars.AZURE_CONTAINER_APP_ID }}
+          DEPLOY_IMAGE: ${{ needs.publish.outputs.image }}
+        run: python3 deploy/azure_release.py

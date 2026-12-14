@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>DebateMoi · The debate room</title>
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/main.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast"><div class="wrap row">
+<button class="brand plain" data-action="home" aria-label="DebateMoi home"><img src="/mark.svg" alt="" width="39" height="36">DebateMoi</button>
+<nav aria-label="Main"><button class="plain" data-action="recover"><svg><use href="#folder"/></svg>Open saved<span class="wide"> debate</span></button>
+<label class="theme" title="Appearance"><svg aria-hidden="true"><use id="theme-icon" href="#system"/></svg><select id="theme" aria-label="Appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label></nav>
+</div></header>
+<main id="main" tabindex="-1">
+<section id="home">
+<div class="hero"><div class="wrap stage">
+<div class="intro"><h1>Put it up<br>for debate.</h1>
+<p>Two AI speakers take opposite sides. Follow three rounds, then see which arguments persuaded the judge.</p></div>
+<img class="art" src="/debaters.webp" fetchpriority="high" alt="" width="600" height="400">
+<form id="motion-form">
+<div class="editor"><label class="sr" for="motion">Debate topic</label>
+<textarea id="motion" rows="2" required maxlength="200" placeholder="Should cities make public transit free?" aria-describedby="limit privacy"></textarea>
+<div class="row"><button class="plain shuffle" type="button" data-action="shuffle"><svg><use href="#shuffle"/></svg>Suggest a topic</button><small id="limit">0/200</small><button class="primary" id="start" disabled>Start debate <svg><use href="#arrow"/></svg></button></div></div>
+<div class="fine"><span id="allowance">Checking availability…</span><button type="button" class="link" data-action="about">How it works</button></div>
+<span id="privacy" class="sr">Live topics are sent to model providers and saved for recovery. Avoid private details.</span>
+</form>
+</div></div>
+<section class="wrap library" aria-labelledby="samples-heading"><h2 id="samples-heading">Explore sample debates</h2>
+<p>Read a complete debate without using your daily allowance.</p>
+<div class="shelf">
+<button class="sample bus" data-sample="bus"><small>Public policy</small><strong>Should public transit be free?</strong><img src="/bus.webp" alt=""><span>Read debate <svg><use href="#arrow"/></svg></span></button>
+<button class="sample week" data-sample="week"><small>Work</small><strong>Should the four-day workweek be standard?</strong><img src="/week.webp" alt=""><span>Read debate <svg><use href="#arrow"/></svg></span></button>
+<button class="sample phone" data-sample="phone"><small>Technology</small><strong>Should phones be banned in classrooms?</strong><img src="/phone.webp" alt=""><span>Read debate <svg><use href="#arrow"/></svg></span></button>
+</div></section></section>
+<section id="reader" class="wrap" hidden aria-label="Debate reader"></section>
+<p id="notice" class="wrap" role="status" aria-live="polite"></p>
+</main>
+<footer class="wrap row"><span>DebateMoi</span><button class="link" data-action="about">How it works</button></footer>
+<dialog id="dialog" aria-labelledby="dialog-title"><button class="close plain" aria-label="Close" data-action="close">×</button><div id="dialog-body"></div><p id="dialog-error" role="alert"></p></dialog>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 18V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v2M3 19h16l3-8H6l-3 8Z"/></symbol>
+<symbol id="system" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+<symbol id="light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+<symbol id="dark" viewBox="0 0 24 24"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/></symbol>
+<symbol id="shuffle" viewBox="0 0 24 24"><path d="M3 6h3c4 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3c2 0 3-2 4-4m4-5c1-2 2-3 4-3h3m-3-3 3 3-3 3"/></symbol>
+</svg>
+</body></html>

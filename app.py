@@ -6,18 +6,27 @@ rate limiting, and dramatic verdict reveal.
 """
 
 import html as html_lib
-import json
+import logging
 import re
+import sqlite3
 import uuid
+from contextlib import closing
+
 import streamlit as st
 import streamlit.components.v1 as components
 from dotenv import load_dotenv
 
 load_dotenv()
 
-from graph import create_graph, get_initial_state
-from rate_limiter import RateLimiter
+import debate
+import providers
+import spending
+import storage
+from telemetry import debate_session
+from graph import create_graph, get_initial_state, issue_recovery_code, read_saved_debate
+from rate_limiter import Admission, RateLimiter
 from pdf_export import generate_debate_pdf
+from verdict import score_labels, UNAVAILABLE, parse_verdict
 
 # ---------------------------------------------------------------------------
 # Page Configuration
@@ -28,6 +37,9 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+if storage.mode() != "sqlite":
+    st.error("Use the FastAPI interface with Cosmos storage.")
+    st.stop()
 # ---------------------------------------------------------------------------
 # Theme State
 # ---------------------------------------------------------------------------
@@ -445,60 +457,62 @@ st.markdown(f"""
 # ---------------------------------------------------------------------------
 # Session State Initialization
 # ---------------------------------------------------------------------------
-if "session_id" not in st.session_state:
-    st.session_state.session_id = str(uuid.uuid4())[:8]
-if "debate_running" not in st.session_state:
-    st.session_state.debate_running = False
-if "debate_complete" not in st.session_state:
-    st.session_state.debate_complete = False
-if "debate_state" not in st.session_state:
-    st.session_state.debate_state = None
-if "debate_events" not in st.session_state:
-    st.session_state.debate_events = []
-if "recovered" not in st.session_state:
-    st.session_state.recovered = False
-if "pdf_bytes" not in st.session_state:
-    st.session_state.pdf_bytes = None
+def new_debate():
+    """Start a fresh draft without deleting the previous checkpoint."""
+    st.session_state.update(
+        thread_id=str(uuid.uuid4()),
+        recovery_code=None,
+        recovery_input="",
+        recovery_error=None,
+        topic_input="",
+        debate_running=False,
+        debate_complete=False,
+        debate_state=None,
+        debate_events=[],
+        recovered=False,
+        pdf_bytes=None,
+        celebrate=False,
+    )
 
 
-# ---------------------------------------------------------------------------
-# Helper: Recover Session from SQLite Checkpoint
-# ---------------------------------------------------------------------------
-def try_recover_session(sid: str):
-    """Attempt to load a previous debate state from the SQLite checkpoint."""
-    if st.session_state.recovered and st.session_state.debate_events:
-        return  # Already recovered for this session
+def restore_debate():
+    code = st.session_state.recovery_input.strip()
+    new_debate()
     try:
         graph, conn = create_graph()
-        config = {"configurable": {"thread_id": sid}}
-        saved = graph.get_state(config)
-        if saved and saved.values and saved.values.get("arguments_for"):
-            state = dict(saved.values)
-            # Rebuild debate_events from the saved state
-            events = []
-            args_for = state.get("arguments_for", [])
-            args_against = state.get("arguments_against", [])
-            rounds_played = max(len(args_for), len(args_against))
-            for i in range(rounds_played):
-                if i < len(args_for):
-                    events.append({
-                        "type": "pro",
-                        "round": args_for[i].get("round", i + 1),
-                        "content": args_for[i].get("content", ""),
-                    })
-                if i < len(args_against):
-                    events.append({
-                        "type": "con",
-                        "round": args_against[i].get("round", i + 1),
-                        "content": args_against[i].get("content", ""),
-                    })
-            st.session_state.debate_events = events
-            st.session_state.debate_state = state
-            st.session_state.debate_complete = bool(state.get("winner"))
-            st.session_state.recovered = True
-        conn.close()
+        with closing(conn):
+            state = read_saved_debate(graph, conn, code)
     except Exception:
-        pass  # No saved state or DB doesn't exist yet
+        logging.exception("Could not read debate checkpoint")
+        st.session_state.recovery_error = "Saved debates are temporarily unavailable."
+        return
+
+    if state and state.get("run_id"):
+        try:
+            usage = spending.summary(state["run_id"])
+            if usage["requests"]:
+                state["usage"] = usage
+        except sqlite3.Error:
+            pass  # Saved transcripts remain readable during a quota store outage.
+
+    if state is None:
+        st.session_state.recovery_error = "Could not open a debate with that recovery code."
+        return
+
+    # Recovered transcripts are read-only. Never use the saved thread for a new run.
+    st.session_state.recovered = True
+    st.session_state.topic_input = state["topic"]
+    st.session_state.debate_state = state
+    st.session_state.debate_complete = bool(state.get("judge_scores"))
+    st.session_state.debate_events = [
+        {"type": side, "round": number, "content": turn["content"], "reply_to": turn.get("reply_to")}
+        for side, field in (("pro", "arguments_for"), ("con", "arguments_against"))
+        for number, turn in enumerate(state.get(field, []), 1)
+    ]
+
+
+if "thread_id" not in st.session_state:
+    new_debate()
 
 
 @st.cache_resource
@@ -584,17 +598,26 @@ def render_score_bar(label: str, pro_val: int, con_val: int):
 # ---------------------------------------------------------------------------
 # Helper: Show Verdict
 # ---------------------------------------------------------------------------
+def _escape_text(value: str) -> str:
+    # Keep user text inside its HTML block, even across blank Markdown lines.
+    return "<br>".join(html_lib.escape(value).splitlines())
+
+
 def show_verdict(state):
     """Display the dramatic verdict section."""
-    winner = state.get("winner", "Unknown")
-    reasoning = state.get("reasoning", "")
-    judge_scores_str = state.get("judge_scores", "")
+    scores = parse_verdict(state.get("judge_scores"))
+    if scores is None:
+        st.warning(UNAVAILABLE)
+        return
+
+    winner = scores["winner"]
+    reasoning = _escape_text(scores["reasoning"])
 
     st.markdown("---")
     st.markdown('<div id="verdict-section"></div>', unsafe_allow_html=True)
 
-    winner_class = "pro" if winner == "Pro" else "con"
-    winner_icon = "⚔️" if winner == "Pro" else "🛡️"
+    winner_class = {"Pro": "pro", "Con": "con", "Draw": ""}[winner]
+    headline = "DRAW" if winner == "Draw" else f"{winner.upper()} AGENT WINS"
 
     verdict_html = f"""
     <div class="debate-card judge">
@@ -602,78 +625,60 @@ def show_verdict(state):
             <span style="font-size: 2rem;">⚖️</span>
         </div>
         <div class="verdict-winner {winner_class}">
-            {winner_icon} {winner.upper()} AGENT WINS {winner_icon}
+            {headline}
         </div>
     </div>
     """
     st.markdown(verdict_html, unsafe_allow_html=True)
 
-    try:
-        scores = json.loads(judge_scores_str) if judge_scores_str else {}
-        if scores and not scores.get("parse_error"):
-            pro_scores = scores.get("pro_scores", {})
-            con_scores = scores.get("con_scores", {})
+    if scores["rubric"] == 2:
+        st.caption("Weighted totals are out of 100. Equal totals yield a draw. Quotes match the transcript. External claims are unverified.")
+    elif scores["pro_total"] == scores["con_total"]:
+        st.caption("Scores tied. The judge used the originality tiebreaker.")
 
-            categories = [
-                ("Logical Consistency", "logic"),
-                ("Evidence Strength", "evidence"),
-                ("Rhetorical Skill", "rhetoric"),
-                ("Rebuttal Quality", "rebuttal"),
-                ("Argument Originality", "originality"),
-            ]
+    st.markdown("""
+    <div style="display: flex; gap: 10px; align-items: center; margin: 12px 0 4px 0; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem;">
+        <div style="width: 160px;"></div>
+        <div style="width: 30px; text-align: right; color: #00d4ff; font-weight: 700;">PRO</div>
+        <div style="flex: 1;"></div>
+        <div style="width: 20px;"></div>
+        <div style="flex: 1;"></div>
+        <div style="width: 30px; text-align: left; color: #ff006e; font-weight: 700;">CON</div>
+    </div>
+    """, unsafe_allow_html=True)
 
-            st.markdown(f"""
-            <div style="display: flex; gap: 10px; align-items: center; margin: 12px 0 4px 0; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem;">
-                <div style="width: 160px;"></div>
-                <div style="width: 30px; text-align: right; color: #00d4ff; font-weight: 700;">PRO</div>
-                <div style="flex: 1;"></div>
-                <div style="width: 20px;"></div>
-                <div style="flex: 1;"></div>
-                <div style="width: 30px; text-align: left; color: #ff006e; font-weight: 700;">CON</div>
-            </div>
-            """, unsafe_allow_html=True)
+    for key, label in score_labels(scores).items():
+        render_score_bar(label, scores["pro_scores"][key], scores["con_scores"][key])
 
-            for label, key in categories:
-                render_score_bar(label, pro_scores.get(key, 0), con_scores.get(key, 0))
+    st.markdown(f"""
+    <div style="display: flex; justify-content: center; gap: 3rem; margin: 1.5rem 0; font-family: 'Inter', sans-serif;">
+        <div style="text-align: center;">
+            <div style="font-size: 2rem; font-weight: 800; color: #00d4ff;">{scores['pro_total']}</div>
+            <div style="font-size: 0.7rem; color: #555570; text-transform: uppercase; letter-spacing: 1px;">Pro Total</div>
+        </div>
+        <div style="text-align: center;">
+            <div style="font-size: 2rem; font-weight: 800; color: #ff006e;">{scores['con_total']}</div>
+            <div style="font-size: 0.7rem; color: #555570; text-transform: uppercase; letter-spacing: 1px;">Con Total</div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
 
-            st.markdown(f"""
-            <div style="display: flex; justify-content: center; gap: 3rem; margin: 1.5rem 0; font-family: 'Inter', sans-serif;">
-                <div style="text-align: center;">
-                    <div style="font-size: 2rem; font-weight: 800; color: #00d4ff;">{scores.get('pro_total', '-')}</div>
-                    <div style="font-size: 0.7rem; color: #555570; text-transform: uppercase; letter-spacing: 1px;">Pro Total</div>
-                </div>
-                <div style="text-align: center;">
-                    <div style="font-size: 2rem; font-weight: 800; color: #ff006e;">{scores.get('con_total', '-')}</div>
-                    <div style="font-size: 0.7rem; color: #555570; text-transform: uppercase; letter-spacing: 1px;">Con Total</div>
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
-
-            deciding = scores.get("deciding_factor", "")
-            if deciding:
-                st.markdown(f"""
-                <div style="text-align: center; padding: 1rem; background: rgba(255, 215, 0, 0.05); border: 1px solid rgba(255, 215, 0, 0.2); border-radius: 10px; margin: 1rem 0;">
-                    <div style="font-size: 0.7rem; color: #ffd700; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 0.3rem;">Deciding Factor</div>
-                    <div style="font-size: 0.9rem; color: #8888a0; font-style: italic;">{deciding}</div>
-                </div>
-                """, unsafe_allow_html=True)
-    except (json.JSONDecodeError, ValueError):
-        pass
+    deciding = _escape_text(scores["deciding_factor"])
+    st.markdown(f"""
+    <div style="text-align: center; padding: 1rem; background: rgba(255, 215, 0, 0.05); border: 1px solid rgba(255, 215, 0, 0.2); border-radius: 10px; margin: 1rem 0;">
+        <div style="font-size: 0.7rem; color: #ffd700; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 0.3rem;">Deciding Factor</div>
+        <div style="font-size: 0.9rem; color: #8888a0; font-style: italic;">{deciding}</div>
+    </div>
+    """, unsafe_allow_html=True)
 
     st.markdown('<div style="font-family: \'Inter\', sans-serif; font-weight: 800; font-size: 1.1rem; color: var(--text-primary); margin: 2rem 0 1rem 0;">📝 Full Judge\'s Reasoning</div>', unsafe_allow_html=True)
     st.markdown(f'<div style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 1.5rem; color: var(--text-secondary); font-family: \'JetBrains Mono\', monospace; font-size: 0.9rem; line-height: 1.7; box-shadow: 0 4px 20px rgba(0,0,0,0.05); margin-bottom: 2rem;">{reasoning}</div>', unsafe_allow_html=True)
 
-    try:
-        scores = json.loads(judge_scores_str) if judge_scores_str else {}
-        key_moments = scores.get("key_moments", [])
-        if key_moments:
-            st.markdown('<div style="font-family: \'Inter\', sans-serif; font-weight: 800; font-size: 1.1rem; color: var(--text-primary); margin: 1rem 0;">🔑 Key Moments</div>', unsafe_allow_html=True)
-            moments_html = ""
-            for i, moment in enumerate(key_moments, 1):
-                moments_html += f'<div style="margin-bottom: 0.8rem; display: flex; gap: 0.8rem;"><strong style="color: var(--judge-color);">{i}.</strong> <span>{moment}</span></div>'
-            st.markdown(f'<div style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 1.5rem; color: var(--text-secondary); font-size: 0.9rem; line-height: 1.6; box-shadow: 0 4px 20px rgba(0,0,0,0.05);">{moments_html}</div>', unsafe_allow_html=True)
-    except (json.JSONDecodeError, ValueError):
-        pass
+    st.markdown('<div style="font-family: \'Inter\', sans-serif; font-weight: 800; font-size: 1.1rem; color: var(--text-primary); margin: 1rem 0;">🔑 Key Moments</div>', unsafe_allow_html=True)
+    moments_html = ""
+    for i, moment in enumerate(scores["key_moments"], 1):
+        moments_html += f'<div style="margin-bottom: 0.8rem; display: flex; gap: 0.8rem;"><strong style="color: var(--judge-color);">{i}.</strong> <span>{_escape_text(moment)}</span></div>'
+    st.markdown(f'<div style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 1.5rem; color: var(--text-secondary); font-size: 0.9rem; line-height: 1.6; box-shadow: 0 4px 20px rgba(0,0,0,0.05);">{moments_html}</div>', unsafe_allow_html=True)
 
     # Auto-scroll to verdict
     components.html(
@@ -697,29 +702,6 @@ with col_title:
     st.markdown('<div class="main-title" style="text-align: center;">DebateMoi</div>', unsafe_allow_html=True)
     st.markdown('<div class="main-subtitle" style="text-align: center;">AI-Powered Debate Arena</div>', unsafe_allow_html=True)
 
-with col_download:
-    download_placeholder = st.empty()
-    # PDF Export button — rendered on every rerun once debate is complete
-    if st.session_state.debate_complete and st.session_state.debate_state:
-        if not st.session_state.pdf_bytes:
-            try:
-                st.session_state.pdf_bytes = generate_debate_pdf(
-                    st.session_state.debate_state, st.session_state.session_id
-                )
-            except Exception as e:
-                st.session_state.pdf_bytes = None
-                st.warning(f"PDF error: {e}")
-        if st.session_state.pdf_bytes:
-            st.markdown('<div style="margin-top: 1.5rem;"></div>', unsafe_allow_html=True)
-            st.download_button(
-                "📄 Download PDF",
-                data=st.session_state.pdf_bytes,
-                file_name=f"debatemoi_{st.session_state.session_id}.pdf",
-                mime="application/pdf",
-                use_container_width=True,
-            )
-
-
 # ---------------------------------------------------------------------------
 # Sidebar
 # ---------------------------------------------------------------------------
@@ -739,41 +721,46 @@ with st.sidebar:
     st.markdown("### ⚙️ Debate Configuration")
     st.markdown("---")
 
-    # Session ID — editable input + one-click copy
-    session_id = st.text_input(
-        "Session ID",
-        value=st.session_state.session_id,
+    st.button(
+        "New Debate",
+        key="new_debate",
+        on_click=new_debate,
         disabled=st.session_state.debate_running,
-        help="Paste a previous ID to restore a saved debate. Copy your current ID to come back later.",
     )
-    if session_id != st.session_state.session_id:
-        st.session_state.session_id = session_id
-        st.session_state.recovered = False
-        st.session_state.debate_events = []
-        st.session_state.debate_state = None
-        st.session_state.debate_complete = False
-        st.session_state.pdf_bytes = None
-    st.session_state.session_id = session_id
 
-    # Copy button via st.code (has built-in copy icon)
-    st.markdown('<div style="font-size:0.68rem;color:#555570;margin-bottom:2px;">📋 Click icon to copy your Session ID:</div>', unsafe_allow_html=True)
-    st.code(session_id, language=None)
+    with st.form("restore"):
+        st.text_input("Recovery code", type="password", key="recovery_input", max_chars=64)
+        st.form_submit_button(
+            "Open saved debate",
+            on_click=restore_debate,
+            disabled=st.session_state.debate_running,
+        )
+        st.caption("Only private recovery codes work here. Older short session IDs are retired.")
+    if st.session_state.recovery_error:
+        st.warning(st.session_state.recovery_error)
 
-    st.markdown("""
-    <div style="font-size: 0.7rem; color: #555570; margin: -0.3rem 0 0.8rem 0; padding: 0.4rem 0.6rem; background: rgba(0,212,255,0.04); border-radius: 6px; border-left: 2px solid rgba(0,212,255,0.25);">
-        Paste this ID back any time to reload your debate transcript.
-    </div>
-    """, unsafe_allow_html=True)
-
-    # Topic
+    code_slot = st.empty()
+    read_only = st.session_state.recovered or st.session_state.recovery_code is not None
     topic = st.text_area(
         "Debate Topic",
+        key="topic_input",
         height=160,
         placeholder="e.g., Should artificial intelligence research be paused globally?",
-        disabled=st.session_state.debate_running or st.session_state.debate_complete,
+        disabled=st.session_state.debate_running or read_only,
     )
-    if st.session_state.debate_complete:
-        st.markdown('<div style="font-size:0.72rem;color:#ff006e;margin-top:-8px;margin-bottom:8px;">🔒 Topic locked — enter a new Session ID or refresh to start fresh.</div>', unsafe_allow_html=True)
+    if read_only:
+        st.caption("Select New Debate to start another topic.")
+
+    if read_only:
+        saved = st.session_state.debate_state or {}
+        if saved.get("speaker_model"):
+            st.caption(f"Speakers · {saved['speaker_model']}  /  Judge · {saved['judge_model']}")
+    else:
+        st.caption(f"Both speakers use {providers.SPEAKER}. Each gets a different random debating style.")
+        st.caption(f"Three rounds, six arguments, up to {providers.MAX_WORDS} words each. "
+                   f"{providers.JUDGE} reads the full debate without the private style instructions.")
+        if debate.needs_plan(topic):
+            st.caption("This motion can use one extra Luna request for shared framing questions.")
 
     # Character counter
     if topic:
@@ -784,41 +771,53 @@ with st.sidebar:
     st.markdown("---")
 
     # Rate limiter — silent, no counter shown
-    rate_limiter = _get_rate_limiter()
     user_identifier = get_user_identifier()
-    remaining_debates = rate_limiter.get_remaining(user_identifier)
+    try:
+        rate_limiter = _get_rate_limiter()
+        remaining_debates = rate_limiter.get_remaining(user_identifier)
+    except sqlite3.Error:
+        logging.exception("Could not read debate quota")
+        remaining_debates = None
+        st.warning("New debates are temporarily unavailable. You can still open saved debates.")
 
-    # Start button
+    can_start = bool(remaining_debates) and not st.session_state.debate_running and not read_only
     start_clicked = st.button(
         "Start Debate",
+        key="start_debate",
         use_container_width=True,
-        disabled=st.session_state.debate_running or remaining_debates <= 0,
+        disabled=not can_start,
     )
 
     st.markdown("---")
 
-    # Token usage display
     if st.session_state.debate_state:
-        tokens = st.session_state.debate_state.get("total_tokens", 0)
-        pct = min(100, (tokens / 8000) * 100)
-        bar_color = "#00d4ff" if pct < 60 else "#ffd700" if pct < 85 else "#ff006e"
-        st.markdown(f"""
-        <div style="margin-top: 0.5rem;">
-            <div style="font-size: 0.75rem; color: #555570; margin-bottom: 4px;">Token Budget</div>
-            <div style="background: rgba(255,255,255,0.05); border-radius: 4px; overflow: hidden; height: 6px;">
-                <div style="width: {pct}%; height: 100%; background: {bar_color}; border-radius: 4px; transition: width 0.5s;"></div>
-            </div>
-            <div style="font-size: 0.7rem; color: #555570; margin-top: 2px; text-align: right;">{tokens:,} / 8,000</div>
-        </div>
-        """, unsafe_allow_html=True)
+        usage = st.session_state.debate_state.get("usage")
+        if usage:
+            st.markdown("**Model usage**")
+            st.caption(f"{usage['requests']} requests · {usage['input']:,} input · {usage['output']:,} output tokens")
+            st.caption(f"Includes {usage['cached']:,} reported cached input and {usage['reasoning']:,} reasoning tokens.")
+            st.caption(f"Estimated against allowance · ${usage['charged'] / spending.USD:.5f}")
+            if usage["uncertain"]:
+                st.caption(f"Usage incomplete for {usage['uncertain']} request(s). Their full reservations are included.")
+        else:
+            st.caption("Detailed usage is unavailable for this saved debate.")
 
-    # (PDF download moved to top right)
+
+def show_recovery_code(code):
+    with code_slot.container():
+        st.warning("Save your code before switching debates or refreshing. Anyone with it can read this debate.")
+        with st.expander("Show recovery code"):
+            st.code(code, language=None)
+
+
+if st.session_state.recovery_code:
+    show_recovery_code(st.session_state.recovery_code)
 
 
 # ---------------------------------------------------------------------------
 # Rate Limit Block
 # ---------------------------------------------------------------------------
-if remaining_debates <= 0 and not st.session_state.debate_running and not st.session_state.debate_complete:
+if remaining_debates == 0 and not st.session_state.debate_running and not st.session_state.debate_complete:
     st.markdown("""
     <div class="rate-limit-banner">
         <h3>⏳ Daily Limit Reached</h3>
@@ -826,27 +825,33 @@ if remaining_debates <= 0 and not st.session_state.debate_running and not st.ses
         <p style="font-size: 0.8rem; color: #555570; margin-top: 1rem;">Limits reset at midnight UTC</p>
     </div>
     """, unsafe_allow_html=True)
-    st.stop()
 
 
 # ---------------------------------------------------------------------------
 # Helper: Render side-by-side rounds
 # ---------------------------------------------------------------------------
-def render_rounds_side_by_side(events):
+def show_questions(questions):
+    if questions:
+        st.markdown("**Questions shared with both speakers**")
+        for question in questions:
+            st.text(question)
+
+
+def render_rounds_side_by_side(events, *, headers=True):
     """Display debate events in side-by-side Pro (left) vs Con (right) layout."""
     rounds = {}
     for e in events:
         r = e["round"]
         if r not in rounds:
             rounds[r] = {}
-        rounds[r][e["type"]] = e["content"]
+        rounds[r][e["type"]] = e
 
-    # Column headers on first render
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown('<div class="debate-col-header pro">⚔️ &nbsp; Pro &nbsp; ⚔️</div>', unsafe_allow_html=True)
-    with c2:
-        st.markdown('<div class="debate-col-header con">🛡️ &nbsp; Con &nbsp; 🛡️</div>', unsafe_allow_html=True)
+    if headers:
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown('<div class="debate-col-header pro">⚔️ &nbsp; Pro &nbsp; ⚔️</div>', unsafe_allow_html=True)
+        with c2:
+            st.markdown('<div class="debate-col-header con">🛡️ &nbsp; Con &nbsp; 🛡️</div>', unsafe_allow_html=True)
 
     for r in sorted(rounds.keys()):
         st.markdown(f"""
@@ -859,39 +864,42 @@ def render_rounds_side_by_side(events):
         col_pro, col_con = st.columns(2)
         with col_pro:
             if "pro" in rounds[r]:
-                st.markdown(render_card_html("pro", r, rounds[r]["pro"]), unsafe_allow_html=True)
+                turn = rounds[r]["pro"]
+                if turn.get("reply_to"):
+                    st.caption("Response to " + turn["reply_to"])
+                st.markdown(render_card_html("pro", r, turn["content"]), unsafe_allow_html=True)
         with col_con:
             if "con" in rounds[r]:
-                st.markdown(render_card_html("con", r, rounds[r]["con"]), unsafe_allow_html=True)
+                turn = rounds[r]["con"]
+                if turn.get("reply_to"):
+                    st.caption("Response to " + turn["reply_to"])
+                st.markdown(render_card_html("con", r, turn["content"]), unsafe_allow_html=True)
 
-
-# ---------------------------------------------------------------------------
-# Auto-recover session from checkpoint (on page load / refresh)
-# ---------------------------------------------------------------------------
-try_recover_session(session_id)
 
 # ---------------------------------------------------------------------------
 # Display Previous Debate (from session state)
 # ---------------------------------------------------------------------------
 if st.session_state.debate_events and not st.session_state.debate_running:
     if st.session_state.recovered:
-        st.markdown(f"""
-        <div style="text-align: center; padding: 0.6rem 1rem; background: rgba(0, 212, 255, 0.06); border: 1px solid rgba(0, 212, 255, 0.15); border-radius: 10px; margin-bottom: 1.5rem; font-family: 'JetBrains Mono', monospace; font-size: 0.8rem; color: #8888a0;">
-            🔄 Session <strong style="color: #00d4ff;">{session_id}</strong> restored from saved state
-        </div>
-        """, unsafe_allow_html=True)
+        st.info("Saved debate opened in read-only mode.")
+        if not st.session_state.debate_complete:
+            st.warning("This debate stopped early. Only completed arguments were saved. No winner was selected.")
 
+    show_questions((st.session_state.debate_state or {}).get("questions"))
     render_rounds_side_by_side(st.session_state.debate_events)
 
     if st.session_state.debate_complete and st.session_state.debate_state:
         show_verdict(st.session_state.debate_state)
+        if st.session_state.celebrate:
+            st.session_state.celebrate = False
+            st.balloons()
 
 
 # ---------------------------------------------------------------------------
 # Run Debate
 # ---------------------------------------------------------------------------
 
-if start_clicked:
+if start_clicked and can_start:
     # Validation
     if not topic or not topic.strip():
         st.error("Please enter a debate topic.")
@@ -901,113 +909,98 @@ if start_clicked:
         st.error("Topic must be 200 characters or fewer.")
         st.stop()
 
-    if not rate_limiter.check_and_increment(user_identifier):
-        st.error("Daily debate limit reached. Come back tomorrow!")
-        st.stop()
-
-    # Reset state for new debate
-    st.session_state.debate_running = True
-    st.session_state.debate_complete = False
-    st.session_state.debate_events = []
-    st.session_state.debate_state = None
-    st.session_state.pdf_bytes = None
-
     conn = None
+    status_placeholder = st.empty()
     try:
         graph, conn = create_graph()
-        initial_state = get_initial_state(topic.strip())
-        config = {"configurable": {"thread_id": session_id}}
+        initial_state = get_initial_state(topic.strip(), previous_styles=st.session_state.get("last_styles", ()))
+        providers.preflight(initial_state["speaker_model"], debate.needs_plan(topic))
+        thread_id = st.session_state.thread_id
+        config = {"configurable": {"thread_id": thread_id}}
 
-        # Stream the debate
-        current_pro = None  # Buffer for side-by-side rendering
-        status_placeholder = st.empty()
+        # Prepare access before reserving quota. A denied start rolls back the
+        # mapping. Both writes must commit before the first provider call.
+        with conn:
+            code = issue_recovery_code(conn, thread_id)
+            admission = rate_limiter.reserve_start(user_identifier, thread_id)
+            if admission is not Admission.ALLOWED:
+                if admission is Admission.DUPLICATE:
+                    st.info("This debate was already started. Select New Debate to start another.")
+                elif admission is Admission.LIMIT_REACHED:
+                    st.warning("Daily debate limit reached. Limits reset at midnight UTC.")
+                else:
+                    st.error("Could not verify your allowance. No debate was started. Please try again.")
+                st.stop()
+
+        st.session_state.last_styles = tuple(initial_state["styles"].values())
+        st.session_state.recovery_code = code
+        show_recovery_code(code)
+        st.session_state.debate_running = True
+        st.session_state.debate_events = []
+        st.session_state.debate_state = None
+        st.session_state.pdf_bytes = None
+
         status_placeholder.info("🎭 Debate in progress...")
-        
-        for event in graph.stream(initial_state, config=config, stream_mode="updates"):
-            for node_name, node_output in event.items():
-                if node_name == "pro_agent":
-                    args = node_output.get("arguments_for", [])
-                    if args:
-                        latest = args[-1]
-                        current_pro = latest
-                        st.session_state.debate_events.append({
-                            "type": "pro", "round": latest["round"], "content": latest["content"]
-                        })
+        speakers = {"pro_agent": ("pro", "arguments_for"), "con_agent": ("con", "arguments_against")}
+        with debate_session(initial_state["run_id"]):
+            for event in graph.stream(initial_state, config=config, stream_mode="updates"):
+                for node, output in event.items():
+                    if node == "plan":
+                        show_questions(output.get("questions"))
+                    if node not in speakers:
+                        continue
+                    side, field = speakers[node]
+                    turn = output[field][-1]
+                    st.session_state.debate_events.append({
+                        "type": side, "round": turn["round"], "content": turn["content"], "reply_to": turn.get("reply_to")
+                    })
+                    if side == "pro":
+                        round_slot = st.empty()
+                    count = 1 if side == "pro" else 2
+                    pair = st.session_state.debate_events[-count:]
+                    with round_slot.container():
+                        render_rounds_side_by_side(pair, headers=turn["round"] == 1)
+                    if side == "con" and turn["round"] == initial_state["max_rounds"]:
+                        status_placeholder.info("⚖️ The judge is deliberating...")
 
-                elif node_name == "con_agent":
-                    args = node_output.get("arguments_against", [])
-                    if args:
-                        latest = args[-1]
-                        st.session_state.debate_events.append({
-                            "type": "con", "round": latest["round"], "content": latest["content"]
-                        })
-                        # Render side-by-side now that we have both
-                        rnd = latest["round"]
-                        st.markdown(f"""
-                        <div style="display:flex;align-items:center;gap:1rem;margin:2rem 0 1rem;">
-                            <div style="flex:1;height:1px;background:linear-gradient(90deg,transparent,rgba(0,212,255,0.3));"></div>
-                            <div style="font-family:'Orbitron',sans-serif;font-weight:700;font-size:0.7rem;letter-spacing:3px;color:#555570;text-transform:uppercase;padding:0.3rem 1rem;border:1px solid rgba(255,255,255,0.06);border-radius:20px;background:rgba(255,255,255,0.02);">Round {rnd}</div>
-                            <div style="flex:1;height:1px;background:linear-gradient(90deg,rgba(255,0,110,0.3),transparent);"></div>
-                        </div>
-                        """, unsafe_allow_html=True)
-                        c1, c2 = st.columns(2)
-                        with c1:
-                            if current_pro:
-                                st.markdown(render_card_html("pro", current_pro["round"], current_pro["content"]), unsafe_allow_html=True)
-                        with c2:
-                            st.markdown(render_card_html("con", rnd, latest["content"]), unsafe_allow_html=True)
-                        current_pro = None
-
-                elif node_name == "judge":
-                    status_placeholder.info("⚖️ The Judge is deliberating...")
-                    # Save the full state after judge runs
-                    st.session_state.debate_state = {
-                        **initial_state,
-                        **node_output,
-                        "arguments_for": [e for e in st.session_state.debate_events if e["type"] == "pro"],
-                        "arguments_against": [e for e in st.session_state.debate_events if e["type"] == "con"],
-                    }
-
-                elif node_name == "budget_guard":
-                    if node_output.get("budget_exceeded"):
-                        st.warning("⚠️ Token budget exceeded — proceeding to judge's verdict early.")
-
-                # Update token count in state
-                if "total_tokens" in node_output:
-                    if st.session_state.debate_state is None:
-                        st.session_state.debate_state = {**initial_state}
-                    st.session_state.debate_state["total_tokens"] = node_output["total_tokens"]
-
-        status_placeholder.empty()
-
-        # Get final state from the graph
-        final_state = graph.get_state(config)
-        if final_state and final_state.values:
-            st.session_state.debate_state = dict(final_state.values)
+            # Get final state from the graph
+            final_state = graph.get_state(config)
+            if final_state and final_state.values:
+                st.session_state.debate_state = dict(final_state.values)
 
         # Mark complete
         st.session_state.debate_complete = True
-        st.session_state.debate_running = False
 
-        # Populate top-right download button (generate once, cache)
-        if st.session_state.debate_state:
-            try:
-                st.session_state.pdf_bytes = generate_debate_pdf(
-                    st.session_state.debate_state, st.session_state.session_id
-                )
-            except Exception as pdf_err:
-                st.warning(f"PDF generation failed: {pdf_err}")
-                st.session_state.pdf_bytes = None
-            # Button rendered by page-load path on next rerun
+        st.session_state.celebrate = st.session_state.debate_state.get("winner") in ("Pro", "Con")
+        st.rerun()  # Lock the finished draft and render its transcript and export together.
 
-        # Show verdict
-        if st.session_state.debate_state:
-            show_verdict(st.session_state.debate_state)
-            st.balloons()
-
-    except Exception as e:
-        st.error(f"An error occurred during the debate: {str(e)}")
-        st.session_state.debate_running = False
+    except (spending.BudgetBlocked, providers.InvalidTurn) as exc:
+        st.warning(str(exc))
+    except Exception as exc:
+        logging.error("Debate failed (%s)", type(exc).__name__)
+        st.error("The debate could not finish. Select New Debate to start another.")
     finally:
+        st.session_state.debate_running = False
         if conn is not None:
             conn.close()
+        status_placeholder.empty()
+
+
+# Resolve the selected session and any new result before offering its download.
+if st.session_state.debate_complete and st.session_state.debate_state:
+    with col_download:
+        if not st.session_state.pdf_bytes:
+            try:
+                st.session_state.pdf_bytes = generate_debate_pdf(st.session_state.debate_state)
+            except Exception:
+                logging.exception("Could not generate debate PDF")
+                st.warning("PDF generation failed. The transcript is still available.")
+        if st.session_state.pdf_bytes:
+            st.markdown('<div style="margin-top: 1.5rem;"></div>', unsafe_allow_html=True)
+            st.download_button(
+                "📄 Download PDF",
+                data=st.session_state.pdf_bytes,
+                file_name="debatemoi_transcript.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )

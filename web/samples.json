@@ -1,0 +1,311 @@
+{
+  "bus": {
+    "topic": "Should public transit be free?",
+    "questions": [],
+    "turns": [
+      {
+        "id": "pro-1",
+        "side": "pro",
+        "round": 1,
+        "text": "A two-dollar fare sounds small until you have to pay it twice a day, five days a week. For someone deciding whether to take an extra shift, the trip itself can eat into the first hour of pay. A city benefits when people can reach work, classes and appointments. We already pay together for the pavement outside the station. There is a decent case for paying together for the ride, too.",
+        "reply": null
+      },
+      {
+        "id": "pro-2",
+        "side": "pro",
+        "round": 2,
+        "text": "The late shift is a fair example. But a reduced fare works only for riders who know they qualify, can prove their income and have time to apply. People move in and out of precarious work much faster than paperwork catches up. A universal fare of zero reaches them on the day they need help. It also means the driver can get on with driving instead of sorting out who owes what.",
+        "reply": "con-1"
+      },
+      {
+        "id": "pro-3",
+        "side": "pro",
+        "round": 3,
+        "text": "Automatic enrollment helps people already in the system. It still misses the worker whose hours were cut yesterday. I would fund a basic timetable first, then remove fares across the network. The strongest reason is simple. Nobody should have to establish how poor they are before they can get across town.",
+        "reply": "con-2"
+      },
+      {
+        "id": "con-1",
+        "side": "con",
+        "round": 1,
+        "text": "Picture the last bus leaving at nine and your shift ending at ten. A free ticket gets you exactly as far as a full-price one. Every dollar a city spends replacing fares is a dollar it has to find somewhere. Before giving every commuter a discount, I would use that money to run later buses and protect a reduced fare for people who need it.",
+        "reply": null
+      },
+      {
+        "id": "con-2",
+        "side": "con",
+        "round": 2,
+        "text": "Forms can be a real obstacle. Let people who already qualify for city benefits ride free automatically, and let others apply through libraries and employers. That leaves a question for the universal scheme. Why should the city pay the fare of someone who can comfortably afford it while a whole neighborhood waits an hour between buses?",
+        "reply": "pro-1"
+      },
+      {
+        "id": "con-3",
+        "side": "con",
+        "round": 3,
+        "text": "We agree that a basic timetable comes first. That concession matters. Until the city shows it can replace fare revenue without losing service, I would keep ordinary fares and make relief much easier to get. A bus that runs when people need it is the promise the city has to keep first.",
+        "reply": "pro-2"
+      }
+    ],
+    "scores": {
+      "rubric": 2,
+      "winner": "Con",
+      "reasoning": "Pro’s strongest point was the delay between losing income and qualifying for assistance. Con offered a partial answer through automatic enrollment and explained why frequency matters to the same riders. Neither side established the local cost of replacing fares. On this record, Con made the stronger case for protecting service first.",
+      "deciding_factor": "Con made the cost of replacing fares concrete. Pro accepted a minimum timetable but left its funding unresolved.",
+      "key_moments": [
+        "Pro, round 2 · “People move in and out of precarious work much faster than paperwork catches up.”",
+        "Con, round 3 · “Until the city shows it can replace fare revenue without losing service, I would keep ordinary fares and make relief much easier to get.”"
+      ],
+      "pro_scores": {
+        "logic": 8,
+        "evidence": 6,
+        "rebuttal": 8,
+        "rhetoric": 9,
+        "honesty": 8,
+        "originality": 7
+      },
+      "con_scores": {
+        "logic": 9,
+        "evidence": 6,
+        "rebuttal": 9,
+        "rhetoric": 8,
+        "honesty": 8,
+        "originality": 8
+      },
+      "pro_total": 76.5,
+      "con_total": 80.5,
+      "labels": {
+        "logic": "Logical Consistency (25%)",
+        "evidence": "Evidence Strength (20%)",
+        "rebuttal": "Rebuttal Quality (20%)",
+        "rhetoric": "Rhetorical Skill (15%)",
+        "honesty": "Intellectual Honesty (10%)",
+        "originality": "Argument Originality (10%)"
+      },
+      "sources": [
+        {
+          "text": "Pro, round 2 · “People move in and out of precarious work much faster than paperwork catches up.”",
+          "target": "pro-2",
+          "quote": "People move in and out of precarious work much faster than paperwork catches up."
+        },
+        {
+          "text": "Con, round 3 · “Until the city shows it can replace fare revenue without losing service, I would keep ordinary fares and make relief much easier to get.”",
+          "target": "con-3",
+          "quote": "Until the city shows it can replace fare revenue without losing service, I would keep ordinary fares and make relief much easier to get."
+        }
+      ]
+    },
+    "reference": "Sample",
+    "completed": null,
+    "speaker": null,
+    "judge": null,
+    "usage": {},
+    "status": "complete",
+    "sample": "bus"
+  },
+  "week": {
+    "topic": "Should the four-day workweek be standard?",
+    "questions": [],
+    "turns": [
+      {
+        "id": "pro-1",
+        "side": "pro",
+        "round": 1,
+        "text": "A shorter week gives people something a modest pay rise often cannot buy. A weekday to see a doctor, look after a parent or simply rest changes the shape of the other six days. I would make four days at the same weekly pay the starting point for scheduling. Employers would have a reason to cut low-value work before asking for more hours.",
+        "reply": null
+      },
+      {
+        "id": "pro-2",
+        "side": "pro",
+        "round": 2,
+        "text": "The nursery is a serious objection to an inflexible rule. A standard can allow staggered days off and negotiated exceptions in care settings. Today the default pushes families to arrange the rest of life around five days at work. Changing that presumption gives employees a stronger starting point when negotiating a schedule.",
+        "reply": "con-1"
+      },
+      {
+        "id": "pro-3",
+        "side": "pro",
+        "round": 3,
+        "text": "The practical test my opponent proposes is reasonable. My disagreement is over who has to ask. With a shorter week as the standard, employers would explain why their operation needs an exception. That shift in bargaining power is worth making, even if some workplaces need a longer transition.",
+        "reply": "con-2"
+      },
+      {
+        "id": "con-1",
+        "side": "con",
+        "round": 1,
+        "text": "Consider a small nursery. Children still need supervision on Friday, and there is a limit to how many children one adult can safely watch. Cutting a day at the same weekly pay means hiring more people, raising fees or closing places. Which of those costs is the proposed standard prepared to accept?",
+        "reply": null
+      },
+      {
+        "id": "con-2",
+        "side": "con",
+        "round": 2,
+        "text": "Staggering days moves the gap around the rota. It does nothing to replace the missing hours. If the sectors with the least flexibility all need exceptions, the benefit will fall mainly to people who already have considerable control over their time. I would negotiate shorter hours by workplace and test whether pay and service hold up.",
+        "reply": "pro-1"
+      },
+      {
+        "id": "con-3",
+        "side": "con",
+        "round": 3,
+        "text": "Changing who has to justify a schedule could help office workers. It still leaves parents and care workers absorbing the cost where staffing hours matter most. I would support trials with protected pay and published results before making one schedule the expectation across very different jobs.",
+        "reply": "pro-2"
+      }
+    ],
+    "scores": {
+      "rubric": 2,
+      "winner": "Draw",
+      "reasoning": "Pro explained why a default matters even with exceptions. Con showed why staggered schedules alone cannot replace hours in care work. Both made meaningful concessions. Neither established how broad the exceptions would need to be, so the arguments finish level.",
+      "deciding_factor": "The value of shifting bargaining power and the cost of maintaining staffed hours remain unresolved.",
+      "key_moments": [
+        "Con, round 2 · “Staggering days moves the gap around the rota.”",
+        "Pro, round 3 · “With a shorter week as the standard, employers would explain why their operation needs an exception.”"
+      ],
+      "pro_scores": {
+        "logic": 8,
+        "evidence": 6,
+        "rebuttal": 8,
+        "rhetoric": 9,
+        "honesty": 9,
+        "originality": 8
+      },
+      "con_scores": {
+        "logic": 8,
+        "evidence": 6,
+        "rebuttal": 8,
+        "rhetoric": 9,
+        "honesty": 9,
+        "originality": 8
+      },
+      "pro_total": 78.5,
+      "con_total": 78.5,
+      "labels": {
+        "logic": "Logical Consistency (25%)",
+        "evidence": "Evidence Strength (20%)",
+        "rebuttal": "Rebuttal Quality (20%)",
+        "rhetoric": "Rhetorical Skill (15%)",
+        "honesty": "Intellectual Honesty (10%)",
+        "originality": "Argument Originality (10%)"
+      },
+      "sources": [
+        {
+          "text": "Con, round 2 · “Staggering days moves the gap around the rota.”",
+          "target": "con-2",
+          "quote": "Staggering days moves the gap around the rota."
+        },
+        {
+          "text": "Pro, round 3 · “With a shorter week as the standard, employers would explain why their operation needs an exception.”",
+          "target": "pro-3",
+          "quote": "With a shorter week as the standard, employers would explain why their operation needs an exception."
+        }
+      ]
+    },
+    "reference": "Sample",
+    "completed": null,
+    "speaker": null,
+    "judge": null,
+    "usage": {},
+    "status": "complete",
+    "sample": "week"
+  },
+  "phone": {
+    "topic": "Should phones be banned in classrooms?",
+    "questions": [],
+    "turns": [
+      {
+        "id": "pro-1",
+        "side": "pro",
+        "round": 1,
+        "text": "A student can decide to ignore a message. The person sitting behind them has no say in whether a bright screen lights up in the middle of a lesson. Attention in a classroom is partly shared. I would put personal phones away during instruction, with clear exceptions for accessibility and medical needs.",
+        "reply": null
+      },
+      {
+        "id": "pro-2",
+        "side": "pro",
+        "round": 2,
+        "text": "A translation exercise is a good reason to bring a device out. It is a poor reason to leave thirty devices on desks for the rest of the hour. A schoolwide default also spares teachers the daily negotiation over whether a particular message was important. Let a teacher invite a specific use, then put the phones away again.",
+        "reply": "con-1"
+      },
+      {
+        "id": "pro-3",
+        "side": "pro",
+        "round": 3,
+        "text": "Leave the phone in the student's own bag. A quiet reminder can handle a first lapse, just as it would for any other interruption. No collection box is required. The virtue of one shared rule is that students arrive knowing what the next hour asks of them.",
+        "reply": "con-2"
+      },
+      {
+        "id": "con-1",
+        "side": "con",
+        "round": 1,
+        "text": "A blanket rule takes a useful decision away from the teacher. A phone can translate a phrase, photograph a lab setup or let a student check a timetable quietly. Teachers already decide when books should be open and when laptops should be closed. Give them the same discretion here.",
+        "reply": null
+      },
+      {
+        "id": "con-2",
+        "side": "con",
+        "round": 2,
+        "text": "Once a teacher can invite phone use, the difference between our positions is enforcement. Who takes a phone away? Who keeps it safe? If a five-second glance turns into a five-minute confrontation, the class has lost more attention than the rule saved.",
+        "reply": "pro-1"
+      },
+      {
+        "id": "con-3",
+        "side": "con",
+        "round": 3,
+        "text": "Keeping devices in bags answers my concern about custody. I still trust teachers to judge when a reminder would cause more disruption than it prevents. A flexible classroom agreement could achieve much of the same benefit without making every lapse a school discipline issue.",
+        "reply": "pro-2"
+      }
+    ],
+    "scores": {
+      "rubric": 2,
+      "winner": "Pro",
+      "reasoning": "Con identified a real enforcement cost. Pro responded with a specific storage rule, retained accessibility exceptions and allowed teacher-directed use. That made a common default compatible with much of the discretion Con wanted. The effect on actual learning remains an open question.",
+      "deciding_factor": "Pro narrowed the rule to personal use during instruction and answered the concern about confiscation.",
+      "key_moments": [
+        "Con, round 2 · “Who keeps it safe?”",
+        "Pro, round 3 · “Leave the phone in the student's own bag.”"
+      ],
+      "pro_scores": {
+        "logic": 9,
+        "evidence": 6,
+        "rebuttal": 9,
+        "rhetoric": 8,
+        "honesty": 9,
+        "originality": 8
+      },
+      "con_scores": {
+        "logic": 8,
+        "evidence": 6,
+        "rebuttal": 8,
+        "rhetoric": 8,
+        "honesty": 8,
+        "originality": 7
+      },
+      "pro_total": 81.5,
+      "con_total": 75.0,
+      "labels": {
+        "logic": "Logical Consistency (25%)",
+        "evidence": "Evidence Strength (20%)",
+        "rebuttal": "Rebuttal Quality (20%)",
+        "rhetoric": "Rhetorical Skill (15%)",
+        "honesty": "Intellectual Honesty (10%)",
+        "originality": "Argument Originality (10%)"
+      },
+      "sources": [
+        {
+          "text": "Con, round 2 · “Who keeps it safe?”",
+          "target": "con-2",
+          "quote": "Who keeps it safe?"
+        },
+        {
+          "text": "Pro, round 3 · “Leave the phone in the student's own bag.”",
+          "target": "pro-3",
+          "quote": "Leave the phone in the student's own bag."
+        }
+      ]
+    },
+    "reference": "Sample",
+    "completed": null,
+    "speaker": null,
+    "judge": null,
+    "usage": {},
+    "status": "complete",
+    "sample": "phone"
+  }
+}

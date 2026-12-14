@@ -1,90 +1,96 @@
-"""
-DebateMoi — Rate Limiter
-=========================
-Two-layer: in-memory dict (fast) + SQLite at /tmp (survives app sleep/wake).
-Limits each identifier to 3 debates per UTC calendar day.
-"""
+"""Three debate starts per visitor per UTC day, shared by workers on one SQLite file."""
 
+import hashlib
+import logging
 import sqlite3
-import threading
+from contextlib import closing
 from datetime import datetime, timezone
+from enum import Enum, auto
+from pathlib import Path
 
-_DB_PATH = "/tmp/debatemoi_rl.db"
+_DB_PATH = Path("debate_quota.db")
+_LEGACY_DB_PATH = Path("/tmp/debatemoi_rl.db")
+logger = logging.getLogger(__name__)
+
+
+class Admission(Enum):
+    ALLOWED = auto()
+    DUPLICATE = auto()
+    LIMIT_REACHED = auto()
+    UNAVAILABLE = auto()
 
 
 class RateLimiter:
     MAX_DEBATES_PER_DAY = 3
 
     def __init__(self):
-        self._lock = threading.Lock()
-        self._cache: dict[str, dict[str, int]] = {}
-        self._init_db()
-
-    def _init_db(self):
-        with sqlite3.connect(_DB_PATH) as conn:
+        with closing(sqlite3.connect(_DB_PATH)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            first_run = not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='limits'"
+            ).fetchone()
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS limits (
                     identifier TEXT NOT NULL,
-                    date       TEXT NOT NULL,
-                    count      INTEGER DEFAULT 0,
+                    date TEXT NOT NULL,
+                    count INTEGER NOT NULL,
                     PRIMARY KEY (identifier, date)
                 )
             """)
-            # Clean up entries older than 7 days
-            conn.execute(
-                "DELETE FROM limits WHERE date < date('now', '-7 days')"
-            )
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS starts (
+                    request_hash TEXT PRIMARY KEY NOT NULL,
+                    date TEXT NOT NULL
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS limits_date ON limits(date)")
+            conn.execute("CREATE INDEX IF NOT EXISTS starts_date ON starts(date)")
+            # Import once, under the same lock as schema creation. Leave the old file intact.
+            if first_run and _LEGACY_DB_PATH.is_file():
+                uri = _LEGACY_DB_PATH.as_uri() + "?mode=ro"
+                with closing(sqlite3.connect(uri, uri=True)) as old:
+                    counts = old.execute(
+                        "SELECT identifier, date, count FROM limits WHERE date = ?", (self._today(),)
+                    )
+                    conn.executemany("INSERT INTO limits (identifier, date, count) VALUES (?, ?, ?)", counts)
 
-    def _today(self) -> str:
-        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-    def _db_count(self, identifier: str, today: str) -> int:
-        try:
-            with sqlite3.connect(_DB_PATH) as conn:
-                row = conn.execute(
-                    "SELECT count FROM limits WHERE identifier=? AND date=?",
-                    (identifier, today),
-                ).fetchone()
-                return row[0] if row else 0
-        except Exception:
-            return 0
-
-    def get_count(self, identifier: str) -> int:
-        today = self._today()
-        cached = self._cache.get(identifier, {}).get(today)
-        if cached is not None:
-            return cached
-        count = self._db_count(identifier, today)
-        self._cache.setdefault(identifier, {})[today] = count
-        return count
+    @staticmethod
+    def _today() -> str:
+        return datetime.now(timezone.utc).date().isoformat()
 
     def get_remaining(self, identifier: str) -> int:
-        return max(0, self.MAX_DEBATES_PER_DAY - self.get_count(identifier))
+        with closing(sqlite3.connect(_DB_PATH)) as conn:
+            row = conn.execute(
+                "SELECT count FROM limits WHERE identifier=? AND date=?",
+                (identifier, self._today()),
+            ).fetchone()
+        return max(0, self.MAX_DEBATES_PER_DAY - (row[0] if row else 0))
 
-    def check_and_increment(self, identifier: str) -> bool:
-        """Atomically check + increment. Returns True if debate is allowed."""
-        today = self._today()
-        with self._lock:
-            # Refresh from DB if not in cache (handles app-restart scenario)
-            if identifier not in self._cache or today not in self._cache.get(identifier, {}):
-                count = self._db_count(identifier, today)
-                self._cache.setdefault(identifier, {})[today] = count
+    def reserve_start(self, identifier: str, request_id: str) -> Admission:
+        """Only ALLOWED authorizes model calls. Commit the claim and count together."""
+        if not identifier or not request_id.strip():
+            raise ValueError("A visitor and debate ID are required")
+        # One start per graph thread, even if the browser or visitor identity changes.
+        key = hashlib.sha256(request_id.encode()).hexdigest()
+        try:
+            with closing(sqlite3.connect(_DB_PATH)) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                today = self._today()
+                conn.execute("DELETE FROM limits WHERE date < date(?, '-7 days')", (today,))
+                conn.execute("DELETE FROM starts WHERE date < date(?, '-7 days')", (today,))
+                if conn.execute("SELECT 1 FROM starts WHERE request_hash=?", (key,)).fetchone():
+                    return Admission.DUPLICATE
 
-            count = self._cache[identifier][today]
-            if count >= self.MAX_DEBATES_PER_DAY:
-                return False
+                updated = conn.execute("""
+                    INSERT INTO limits (identifier, date, count) VALUES (?, ?, 1)
+                    ON CONFLICT(identifier, date) DO UPDATE SET count = count + 1
+                    WHERE count < ?
+                """, (identifier, today, self.MAX_DEBATES_PER_DAY))
+                if updated.rowcount != 1:
+                    return Admission.LIMIT_REACHED
 
-            # Increment in memory
-            self._cache[identifier][today] = count + 1
-
-            # Write-through to SQLite
-            try:
-                with sqlite3.connect(_DB_PATH) as conn:
-                    conn.execute("""
-                        INSERT INTO limits (identifier, date, count) VALUES (?, ?, 1)
-                        ON CONFLICT(identifier, date) DO UPDATE SET count = count + 1
-                    """, (identifier, today))
-            except Exception:
-                pass  # Memory already updated; SQLite failure is non-fatal for demo
-
-            return True
+                conn.execute("INSERT INTO starts (request_hash, date) VALUES (?, ?)", (key, today))
+            return Admission.ALLOWED
+        except sqlite3.Error:
+            logger.exception("Could not reserve debate quota")
+            return Admission.UNAVAILABLE
