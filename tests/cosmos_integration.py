@@ -179,7 +179,7 @@ class CosmosIntegration(unittest.TestCase):
             key = sessions.digest(code).hex()
             run = backend.read_run(key)
             deadline = run["started"] + RECOVERY_TTL
-            self.assertEqual(datetime.fromisoformat(finished["expires_at"]).timestamp(), deadline)
+            self.assertEqual(finished["expires_at"], datetime.fromtimestamp(deadline, timezone.utc).isoformat())
             checkpoint_docs = list(backend.saver.container.query_items(
                 query="SELECT * FROM c WHERE c.thread_id = @id",
                 parameters=[{"name": "@id", "value": run["tid"]}],
