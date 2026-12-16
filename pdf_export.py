@@ -198,10 +198,6 @@ def _transcript(pdf, record):
             pro = turn["side"] == "pro"
             side = turn["side"].title()
             label = f"{turn['speaker']} ({side})" if turn.get("speaker") else side
-            reply = by_id.get(turn["reply"])
-            if reply:
-                action = "Builds on" if turn.get("relation") == "build" else "Reply to"
-                label += f"     /     {action} {reply.get('speaker') or reply['side'].title()}, round {reply['round']}"
             pdf.room(25)
             pdf.label(label, PRO if pro else CON)
             pdf.paragraph(turn["text"], 12, 6.3, serif=True, continuation=f"Round {index}, {side}")

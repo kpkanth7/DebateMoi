@@ -126,7 +126,6 @@ dialog input,dialog code{width:100%;display:block;background:var(--soft);padding
 .pro{color:var(--pro)}.con{color:var(--con)}
 .speech h3{font-size:22px}
 .speech p,.reason{font:19px/1.62 'Debate Serif',Georgia,serif;white-space:pre-wrap;color:var(--ink);margin-top:10px}
-.speech-reply{display:inline-block;margin-top:5px;font-size:14px}
 mark{background:var(--mark);color:var(--ink)}
 .decision h2{font-size:clamp(34px,4vw,52px)}
 .decision h3{margin:26px 0 12px;font-size:21px}

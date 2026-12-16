@@ -191,14 +191,12 @@ function phaseIndex(turn) {
   const index = phases.indexOf(turn.phase);
   return index < 0 ? Math.min(stages.length - 1, Math.max(0, turn.round - 1)) : index;
 }
-function turnHtml(turn, reply, animate) {
+function turnHtml(turn, animate) {
   const side = turn.side === 'con' ? 'con' : 'pro';
-  const replyLink = reply ?
-    `<a class="speech-reply" href="#${escape(reply.id)}">${turn.relation === 'build' ? 'Builds on' : 'Reply to'} ${escape(reply.speaker || titles[reply.side])}, exchange ${escape(reply.round)}</a>` : '';
   return `<article tabindex="-1" id="${escape(turn.id)}" class="speech ${side}${animate ? ' speech-new' : ''}">
     <header class="speech-header"><h3>${escape(turn.speaker || titles[side])}</h3>
     ${turn.speaker ? `<span class="speech-side">${titles[side]}</span>` : ''}</header>
-    ${replyLink}<p>${escape(turn.text)}</p></article>`;
+    <p>${escape(turn.text)}</p></article>`;
 }
 function scorecard(s) {
   if (!s) return '<section id="verdict" class="decision"><h2>Verdict unavailable</h2><p>The completed arguments are still available to read and export.</p></section>';
@@ -318,14 +316,13 @@ function updateTranscript(turns, animate) {
         <h2 id="${id}-title">${stages[index]}</h2><div class="speeches"></div></section>`);
       $('reader-latest').insertAdjacentHTML('beforebegin', `<a href="#${id}">${stages[index]}</a>`);
     }
-    const reply = turns.find(other => other.id === turn.reply);
     const pairId = 'exchange-'+turn.round;
     if (!$(pairId)) {
       const label = turn.phase === 'rebuttal' ? `<h3 class="exchange-label">Round ${turn.round}</h3>` : '';
       $(id).lastElementChild.insertAdjacentHTML('beforeend',
         `<div class="speech-pair" id="${pairId}">${label}</div>`);
     }
-    $(pairId).insertAdjacentHTML('beforeend', turnHtml(turn, reply, animate));
+    $(pairId).insertAdjacentHTML('beforeend', turnHtml(turn, animate));
   }
 }
 function showVerdict(data) {
@@ -415,7 +412,7 @@ async function action(name) {
     case 'about': {
       const format = mode === 'custom' ?
         '<p>Enter a topic, then choose one to three debaters for each side. The first speaker on each team opens. The teams exchange three rebuttals per side, then each sends one closer.</p>' :
-        '<p>Two AI speakers draw different debating styles. They open independently, respond to the previous round and close. Each sees the same earlier arguments.</p>';
+        '<p>Two AI speakers draw different debating styles. They take turns opening, rebutting and closing. Each can respond to the latest opposing speech, revisit earlier points or develop their own case.</p>';
       const scores = '<p>The judge reads the full transcript. Scores reward logic, evidence, rebuttal, rhetoric, honesty and originality. Equal totals produce a draw.</p>';
       const usage = preview ?
         '<p>This preview uses written speeches and makes no model requests.</p>' :
