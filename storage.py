@@ -1,6 +1,7 @@
 """Select storage. A Cosmos failure never falls back to SQLite."""
 
 import os
+from contextvars import ContextVar
 from threading import Lock
 
 
@@ -10,6 +11,7 @@ class StorageUnavailable(RuntimeError):
 
 _lock = Lock()
 _store = None
+checkpoint_expiration = ContextVar("checkpoint_expiration", default=None)
 
 
 def mode():

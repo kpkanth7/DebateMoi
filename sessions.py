@@ -32,9 +32,12 @@ class SessionError(Exception):
         super().__init__(message)
 
 
+UNAVAILABLE = "Debate unavailable. Check the recovery code."
+
+
 def digest(token):
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-        raise SessionError(404, "Debate unavailable. Check the recovery code.")
+        raise SessionError(404, UNAVAILABLE)
     return hashlib.sha256(token.encode()).digest()
 
 
@@ -113,7 +116,10 @@ def remaining(visitor):
 
 def authorized(row, owner=None):
     if row is None or (owner is not None and not hmac.compare_digest(row["owner"], owner)):
-        raise SessionError(404, "Debate unavailable. Check the recovery code.")
+        raise SessionError(404, UNAVAILABLE)
+    expires_at = row.get("expires_at")
+    if expires_at is not None and time.time() >= expires_at:
+        raise SessionError(404, UNAVAILABLE)
     return row
 
 
@@ -199,8 +205,11 @@ def read(code, *, export=False):
             rnd = state["current_round"] + int(pending[:1] == ("increment_round",))
             side = stage.split("_")[0]
             current_turn = dict(side=side, round=rnd, **debate.speaker_details(state, side, rnd))
-        return dict(**reading(state), status=status, detail=detail, revision=row["revision"],
-                    started=row["started"], stage=stage, current_turn=current_turn)
+        result = dict(**reading(state), status=status, detail=detail, revision=row["revision"],
+                      started=row["started"], stage=stage, current_turn=current_turn)
+        if row.get("expires_at") is not None:
+            result["expires_at"] = datetime.fromtimestamp(row["expires_at"], timezone.utc).isoformat()
+        return result
 
 
 def cancel(code, owner):
@@ -239,6 +248,7 @@ def advance(code, owner, revision):
             return authorized(store.read_run(key), control)["status"] == "stopping"
 
         token = providers.cancel_check.set(stopping)
+        expiration = storage.checkpoint_expiration.set(row.get("expires_at"))
         try:
             engine.invoke(initial if revision == 0 else None, config(row), interrupt_after=STEPS, durability="sync")
             state, pending = snapshot(engine, row)
@@ -248,6 +258,7 @@ def advance(code, owner, revision):
         except Exception:
             detail = "The debate was interrupted. Completed arguments are saved."
         finally:
+            storage.checkpoint_expiration.reset(expiration)
             providers.cancel_check.reset(token)
 
         def finish(current):

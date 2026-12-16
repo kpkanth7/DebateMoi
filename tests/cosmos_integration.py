@@ -21,7 +21,7 @@ import requests
 
 import agents
 import api
-from cosmos_storage import CHECKPOINTS, OPERATIONS, CosmosStore
+from cosmos_storage import CHECKPOINTS, OPERATIONS, RECOVERY_TTL, CosmosStore
 import providers
 import sessions
 import spending
@@ -69,7 +69,7 @@ class CosmosIntegration(unittest.TestCase):
         db = bootstrap.create_database(self.database)
         self.addCleanup(bootstrap.delete_database, self.database)
         db.create_container(OPERATIONS, partition_key=PartitionKey(path="/partition"), default_ttl=-1)
-        db.create_container(CHECKPOINTS, partition_key=PartitionKey(path="/partition_key"))
+        db.create_container(CHECKPOINTS, partition_key=PartitionKey(path="/partition_key"), default_ttl=-1)
         self.production_connect = CosmosStore.connect
         self.connect = self.enterContext(patch.object(CosmosStore, "connect", side_effect=self.open_store))
         self.addCleanup(storage.close)
@@ -175,8 +175,39 @@ class CosmosIntegration(unittest.TestCase):
             self.assertEqual((finished["status"], len(finished["turns"]), finished["usage"]["requests"]),
                              ("complete", 6, 7))
             self.assertEqual(finished["scores"]["winner"], "Pro")
+            backend = storage.cosmos()
+            key = sessions.digest(code).hex()
+            run = backend.read_run(key)
+            deadline = run["started"] + RECOVERY_TTL
+            self.assertEqual(datetime.fromisoformat(finished["expires_at"]).timestamp(), deadline)
+            checkpoint_docs = list(backend.saver.container.query_items(
+                query="SELECT * FROM c WHERE c.thread_id = @id",
+                parameters=[{"name": "@id", "value": run["tid"]}],
+                enable_cross_partition_query=True,
+            ))
+            self.assertTrue(any("checkpoint" in item for item in checkpoint_docs))
+            self.assertTrue(any("channel" in item for item in checkpoint_docs))
+            for item in [run, *checkpoint_docs]:
+                self.assertAlmostEqual(item["_ts"] + item["ttl"], deadline, delta=2)
             pdf = browser.post("/api/export", json=dict(code=code, kind="brief"))
             self.assertTrue(pdf.content.startswith(b"%PDF-"), pdf.content[:200])
+            self.assertNotIn("expires_at", sessions.read(code, export=True))
+
+            # A recovery mapping written before expiry fields existed still opens.
+            legacy_code = secrets.token_urlsafe(32)
+            legacy_key = sessions.digest(legacy_code).hex()
+            legacy = {k: v for k, v in run.items() if not k.startswith("_") and k not in ("ttl", "expires_at")}
+            legacy["id"] = "run:" + legacy_key
+            backend.container.create_item(legacy)
+            with patch.object(sessions, "time", Mock(time=lambda: deadline)):
+                for action, body in (
+                    ("read", dict(code=code)), ("export", dict(code=code, kind="full")),
+                    ("advance", dict(revision=8, **keys)), ("cancel", keys),
+                ):
+                    self.assertEqual(browser.post(f"/api/{action}", json=body).status_code, 404)
+                old = browser.post("/api/read", json=dict(code=legacy_code)).json()
+                self.assertEqual((old["status"], old["turns"]), ("complete", finished["turns"]))
+                self.assertNotIn("expires_at", old)
         self.assertEqual(self.connect.call_count, 2)
         self.assertEqual(speaker.invoke.call_count, 6)
         judge.invoke.assert_called_once()
@@ -189,7 +220,7 @@ class CosmosIntegration(unittest.TestCase):
         def admit(index):
             backend = primary if index % 2 == 0 else secondary
             key = sessions.digest(codes[index]).hex()
-            return backend.admit(key, dict(tid=key, owner=sessions.digest(owner).hex()), "visitor")
+            return backend.admit(key, dict(tid=key, owner=sessions.digest(owner).hex(), started=time.time()), "visitor")
 
         with ThreadPoolExecutor(max_workers=5) as workers:
             outcomes = [admission.name for admission in workers.map(admit, range(5))]

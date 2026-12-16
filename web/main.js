@@ -12,6 +12,9 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const button = (action, text, cls='') =>
   `<button class="${cls}" data-action="${action}">${text}</button>`;
+const expirationDate = new Intl.DateTimeFormat(undefined, {
+  year:'numeric', month:'short', day:'numeric', hour:'numeric', minute:'2-digit', timeZoneName:'short'
+});
 const media = matchMedia('(prefers-color-scheme: dark)');
 function theme() {
   const choice = $('theme').value;
@@ -422,14 +425,20 @@ async function action(name) {
     }
     case 'recover':
       if (active(current) && credentials?.owner) return notify('Stop this debate before opening another.');
-      dialog('Open a saved debate','<form id="recover-form"><label for="key">Private recovery code</label><input id="key" required autocomplete="off" spellcheck="false" maxlength="43"><p>Anyone with this code can read the saved transcript.</p><button class="primary">Open debate</button></form>');
+      dialog('Open a saved debate','<form id="recover-form"><label for="key">Private recovery code</label><input id="key" required autocomplete="off" spellcheck="false" maxlength="43"><p>Anyone with a valid code can read the saved transcript. New hosted debates are saved for 30 days.</p><button class="primary">Open debate</button></form>');
       $('recover-form').onsubmit=async e=>{
         e.preventDefault();
         const code=$('key').value.trim();
         try {const data=await api('read',{code}); $('dialog').close(); openRun({code},data);}
         catch(error){$('dialog-error').textContent=error.message;}
       }; break;
-    case 'code': dialog('Save your recovery code','<p>Anyone with this code can read the saved debate. Keep it private. It cannot restart a stopped run.</p><code>'+escape(credentials.code)+'</code>'+button('copy','Copy code','primary')); break;
+    case 'code': {
+      const expires = current.expires_at;
+      const deadline = expires ? `<p>Expires <time datetime="${escape(expires)}">${escape(expirationDate.format(new Date(expires)))}</time>. The saved debate is deleted after expiration.</p>` : '';
+      dialog('Save your recovery code', '<p>Anyone with a valid code can read the saved debate. Keep it private. It cannot restart a stopped run.</p>' +
+        `<code>${escape(credentials.code)}</code>` + deadline + button('copy','Copy code','primary'));
+      break;
+    }
     case 'copy': await navigator.clipboard.writeText(credentials.code); $('dialog-error').textContent='Copied.'; break;
     case 'cancel': {
       const g = generation, data = await api('cancel', credentials);

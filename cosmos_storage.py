@@ -3,7 +3,8 @@
 import hashlib
 import json
 from datetime import datetime, timedelta
-from time import sleep
+from math import ceil
+from time import sleep, time
 
 from azure.core.exceptions import AzureError
 from azure.cosmos import CosmosClient
@@ -14,7 +15,7 @@ from langchain_azure_cosmosdb import CosmosDBSaverSync
 import graph
 import spending
 from rate_limiter import Admission, RateLimiter
-from storage import StorageUnavailable
+from storage import StorageUnavailable, checkpoint_expiration
 
 # Traffic and storage are small by design. The ledger and visitor admission need
 # all their writes in the same logical partition for Cosmos transactional batches.
@@ -22,6 +23,7 @@ PARTITION = "debatemoi"
 OPERATIONS = "operations"
 CHECKPOINTS = "checkpoints"
 VISITOR_TTL = 8 * 24 * 3600
+RECOVERY_TTL = 30 * 24 * 3600
 
 
 def new_document(id, **fields):
@@ -33,6 +35,29 @@ def write(previous, document):
         return ("create", (document,))
     body = {key: value for key, value in document.items() if not key.startswith("_")}
     return ("replace", (previous["id"], body), {"if_match_etag": previous["_etag"]})
+
+
+def with_expiration(document, expires_at):
+    if expires_at is None:
+        return document
+    # Cosmos measures TTL from each write. Use the time left on the original deadline.
+    return {**document, "ttl": max(1, ceil(expires_at - time()))}
+
+
+class CheckpointContainer:
+    """Apply the debate deadline to snapshots and intermediate LangGraph writes."""
+
+    def __init__(self, container):
+        self.container = container
+
+    def __getattr__(self, name):
+        return getattr(self.container, name)
+
+    def upsert_item(self, body):
+        return self.container.upsert_item(with_expiration(body, checkpoint_expiration.get()))
+
+    def create_item(self, body):
+        return self.container.create_item(with_expiration(body, checkpoint_expiration.get()))
 
 
 def spend_keys(now):
@@ -66,9 +91,10 @@ class CosmosStore:
             checkpoints = db.get_container_client(CHECKPOINTS).read()
             if (operations["partitionKey"]["paths"] != ["/partition"] or operations.get("defaultTtl") != -1
                     or checkpoints["partitionKey"]["paths"] != ["/partition_key"]
-                    or checkpoints.get("defaultTtl") not in (None, -1)):
+                    or checkpoints.get("defaultTtl") != -1):
                 raise StorageUnavailable("Cosmos containers have unexpected partition or retention settings.")
             saver = CosmosDBSaverSync(database, CHECKPOINTS, endpoint=endpoint, cosmos_client_kwargs=options)
+            saver.container = CheckpointContainer(saver.container)
             return cls(container, saver, client=client, credential=credential)
         except Exception:
             if saver is not None:
@@ -127,9 +153,11 @@ class CosmosStore:
             count = counter["count"] if counter else 0
             if count >= RateLimiter.MAX_DEBATES_PER_DAY:
                 return [], Admission.LIMIT_REACHED
+            expires_at = row["started"] + RECOVERY_TTL
+            debate = new_document("run:" + key, **row, expires_at=expires_at)
             return [
                 write(counter, new_document(counter_id, count=count + 1, ttl=VISITOR_TTL)),
-                write(None, new_document("run:" + key, **row)),
+                write(None, with_expiration(debate, expires_at)),
             ], Admission.ALLOWED
 
         return self._transact(prepare)
@@ -141,7 +169,7 @@ class CosmosStore:
             if updates is None:
                 return [], None
             updated = {**row, **updates}
-            return [write(row, updated)], updated
+            return [write(row, with_expiration(updated, row.get("expires_at")))], updated
 
         return self._transact(prepare)
 
