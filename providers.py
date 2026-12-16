@@ -23,8 +23,19 @@ SPEAKER_LIMIT = 600
 JUDGE_LIMIT = 4096
 MAX_WORDS = 250
 MAX_INPUT = 32_000
-PROMPT_VERSION = 5
+# Includes JSON escaping so ten accepted arguments fit the full judge transcript.
+RECORD_SPEECH_BYTES = 2_200
+PROMPT_VERSION = 9
 cancel_check = ContextVar("cancel_check", default=None)
+FLASH_PAYLOAD = {"max_tokens": SPEAKER_LIMIT, "thinking": {"type": "disabled"}}
+
+RECORD_FIELDS = {
+    "speech": {"type": "string"},
+    "takeaway": {"type": "string"},
+    "anchor": {"type": "string"},
+    "target": {"type": ["string", "null"]},
+    "relation": {"type": ["string", "null"], "enum": ["challenge", "build", None]},
+}
 
 
 class InvalidTurn(RuntimeError):
@@ -39,7 +50,7 @@ def client(model, **options):
             raise ValueError("Missing DeepSeek credentials")
         # LangChain rewrites its max_tokens argument to the OpenAI field.
         return ChatOpenAI(**params, api_key=key, base_url="https://api.deepseek.com",
-                          extra_body={"max_tokens": SPEAKER_LIMIT, "thinking": {"type": "disabled"}})
+                          extra_body=FLASH_PAYLOAD)
     if model == "gpt-6-luna":
         return ChatOpenAI(**params, store=False, max_tokens=SPEAKER_LIMIT, reasoning_effort="none")
     if model == JUDGE:
@@ -83,7 +94,7 @@ _WORD = rf"[^\W_{_SINGLE}]+"
 _WORDS = re.compile(rf"[{_SINGLE}]|{_WORD}(?:['’\-]{_WORD})*")
 
 
-def validate(response, judge, metrics, *, view=None, planning=False):
+def validate(response, judge, metrics, *, view=None, planning=False, speech_byte_limit=None, speech=None):
     meta = getattr(response, "response_metadata", None) or {}
     finish = meta.get("finish_reason")
     metrics["finish"] = finish if finish in ("stop", "length", "content_filter") else "other"
@@ -91,7 +102,7 @@ def validate(response, judge, metrics, *, view=None, planning=False):
         return "refused", None
     if finish != "stop":
         return ("truncated" if finish == "length" else "unknown_stop"), None
-    text = response.content
+    text = response.content if speech is None else speech
     if not isinstance(text, str) or not text.strip():
         return "empty", None
     if planning:
@@ -109,6 +120,8 @@ def validate(response, judge, metrics, *, view=None, planning=False):
         return "empty", None
     if words > MAX_WORDS or len(text.encode()) > 3200:
         return "too_long", None
+    if speech_byte_limit is not None and len(json.dumps(text, ensure_ascii=False).encode()) > speech_byte_limit:
+        return "too_long", None
     if "—" in text:
         return "em_dash", None
     # A normal provider stop can still leave a dangling sentence.
@@ -118,24 +131,36 @@ def validate(response, judge, metrics, *, view=None, planning=False):
     return "ok", text
 
 
-def input_bound(messages, judge):
+def speech_format(model):
+    if model == "deepseek-flash":
+        return {"type": "json_object"}
+    return {"type": "json_schema", "json_schema": {
+        "name": "debate_speech", "strict": True,
+        "schema": {"type": "object", "properties": RECORD_FIELDS, "required": list(RECORD_FIELDS),
+                   "additionalProperties": False},
+    }}
+
+
+def input_bound(messages, judge, response_format=None):
     # UTF-8 bytes overestimate byte-tokenized content. Allow extra framing and schema overhead.
     size = sum(len(m.content.encode()) for m in messages) + 2048
     if judge:
         size += len(json.dumps(verdict_format()).encode())
+    if response_format:
+        size += len(json.dumps(response_format).encode())
     if size > MAX_INPUT:
         raise spending.BudgetBlocked("This transcript exceeds the supported input size.")
     return size
 
 
-def preflight(speaker, planning=False):
-    # Leave room for all six initial attempts and one verdict even at the input ceiling.
+def preflight(speaker, planning=False, *, speeches=6):
+    # Leave room for initial attempts and one verdict even at the input ceiling.
     if not os.getenv("OPENAI_API_KEY") or (speaker == "deepseek-flash" and not os.getenv("DEEPSEEK_API_KEY")):
         raise spending.BudgetBlocked("The selected models are missing credentials. No debate was started.")
     if speaker not in SPEAKERS:
         raise spending.BudgetBlocked("Unsupported speaker model.")
     planning_cost = spending.upper_cost(PLANNER, MAX_INPUT, SPEAKER_LIMIT) if planning else 0
-    spending.preflight(planning_cost + 6 * spending.upper_cost(speaker, MAX_INPUT, SPEAKER_LIMIT)
+    spending.preflight(planning_cost + speeches * spending.upper_cost(speaker, MAX_INPUT, SPEAKER_LIMIT)
                        + spending.upper_cost(JUDGE, MAX_INPUT, JUDGE_LIMIT))
 
 
@@ -145,14 +170,36 @@ def matches_model(model, actual):
     return bool(re.fullmatch(re.escape(model) + r"(?:-\d{4}-\d\d-\d\d)?", actual))
 
 
-def request(llm, messages, run_id, role, round_no, model, *, view=None):
+def split_note(text):
+    if not isinstance(text, str):
+        return None, None
+    if not text.lstrip().startswith("{"):
+        return text, None
+    try:
+        envelope = json.loads(text)
+    except ValueError:
+        return "", None
+    speech = envelope.get("speech") if isinstance(envelope, dict) else None
+    return (speech, envelope) if isinstance(speech, str) else ("", None)
+
+
+def request(llm, messages, run_id, role, round_no, model, *, view=None,
+            speech_byte_limit=None, closing_slots=0, closing_model=None, record=False):
     judge = role == "judge"
     planning = role == "planner"
     allowed = {"pro": SPEAKERS, "con": SPEAKERS, "judge": (JUDGE,), "planner": (PLANNER,)}
     if model not in allowed.get(role, ()):
         raise spending.BudgetBlocked("Unsupported model for this role.")
     limit = JUDGE_LIMIT if judge else SPEAKER_LIMIT
+    response_format = speech_format(model) if record else None
+    options = {}
+    if response_format:
+        # Keep the SDK's normal finish_reason so a truncated JSON speech reaches our retry logic.
+        extra_body = FLASH_PAYLOAD if model == "deepseek-flash" else {}
+        options["extra_body"] = {**extra_body, "response_format": response_format}
     hold = 0 if judge else spending.upper_cost(JUDGE, MAX_INPUT, JUDGE_LIMIT)
+    if closing_slots:
+        hold += closing_slots * spending.upper_cost(closing_model or model, MAX_INPUT, SPEAKER_LIMIT)
     draft = ""
     for attempt in (1, 2):
         if attempt == 2:
@@ -165,7 +212,7 @@ def request(llm, messages, run_id, role, round_no, model, *, view=None):
         cancelled = cancel_check.get()
         if cancelled and cancelled():
             raise InvalidTurn("Debate stopped.")
-        amount = spending.upper_cost(model, input_bound(messages, judge), limit)
+        amount = spending.upper_cost(model, input_bound(messages, judge, response_format), limit)
         try:
             call = spending.reserve(run_id, role, round_no, attempt, model, amount, hold)
         except spending.BudgetBlocked:
@@ -179,7 +226,7 @@ def request(llm, messages, run_id, role, round_no, model, *, view=None):
         try:
             try:
                 with tracing_context(enabled=False, parent=False):
-                    response = llm.invoke(messages)
+                    response = llm.invoke(messages, **options)
             except Exception:
                 # An optional plan can be skipped. A completed transcript remains exportable.
                 # In either case the finally block retains the full uncertain reservation.
@@ -198,17 +245,22 @@ def request(llm, messages, run_id, role, round_no, model, *, view=None):
             if cost is not None and cost > amount:
                 outcome = "estimate_exceeded"
                 raise spending.BudgetBlocked("Reported usage exceeded the reservation. Debate stopped.")
-            outcome, value = validate(response, judge, metrics, view=view, planning=planning)
+            speech, note = split_note(response.content) if record else (None, None)
+            outcome, value = validate(response, judge, metrics, view=view, planning=planning,
+                                      speech_byte_limit=speech_byte_limit, speech=speech)
         finally:
             metrics["duration_ms"] = round((time.monotonic() - start) * 1000)
             spending.settle(call, outcome, cost, json.dumps(metrics))
         if outcome == "ok":
+            if record:
+                value = (value, note)
             return value, usage["output"] if usage else None
         if planning or outcome in ("refused", "unknown_stop"):
             break
+        retry_text = speech if record else response.content
         if (not judge and outcome in ("truncated", "unfinished", "too_long", "em_dash")
-                and isinstance(response.content, str)):
-            draft = response.content.encode("utf-8", errors="ignore")[:1600].decode("utf-8", errors="ignore")
+                and isinstance(retry_text, str)):
+            draft = retry_text.encode("utf-8", errors="ignore")[:1600].decode("utf-8", errors="ignore")
     if judge or planning:
         return None, None
     raise InvalidTurn("A speaker could not provide a complete, valid argument. The debate stopped before judging.")

@@ -1,6 +1,7 @@
 """Run with python -m tests.cosmos_integration PATH_TO_EMULATOR_CERT."""
 
 import base64
+import json
 import os
 import secrets
 import sys
@@ -26,6 +27,7 @@ import sessions
 import spending
 import storage
 from tests.test_regressions import TOPIC, judge_reply, reply
+from tests.test_api import LINEUP, note_reply
 
 ENDPOINT = "https://localhost:18081"
 # The loopback-only emulator does not validate the key. This value is synthetic.
@@ -90,6 +92,56 @@ class CosmosIntegration(unittest.TestCase):
         store = self.open_store(ENDPOINT, self.database)
         self.addCleanup(store.close)
         return store
+
+    def test_custom_recovers_latest_speech_and_never_resubmits_a_checkpoint(self):
+        app = "debate"
+        suffix = "local-test.azurecontainerapps.io"
+        host = f"{app}.{suffix}"
+        self.enterContext(patch.dict(os.environ, {
+            "CONTAINER_APP_NAME": app, "CONTAINER_APP_ENV_DNS_SUFFIX": suffix,
+        }))
+        speaker = self.enterContext(patch.object(agents, "_get_debater_llm")).return_value
+        speaker.invoke.side_effect = note_reply
+        judge = self.enterContext(patch.object(agents, "_get_judge_llm")).return_value
+        judge.invoke.side_effect = judge_reply
+        keys = dict(code=secrets.token_urlsafe(32), owner=secrets.token_urlsafe(32))
+        payload = dict(topic=TOPIC, lineup=LINEUP, **keys)
+        headers = {
+            "X-DebateMoi": "1", "Host": host, "Origin": f"https://{host}",
+            "X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.1",
+        }
+        with TestClient(api.app, headers=headers) as browser:
+            self.assertTrue(browser.get("/api/allowance").json()["custom_available"])
+            with patch.object(spending, "DAY_LIMIT", spending.USD // 10):
+                self.assertEqual(browser.post("/api/start", json=payload).status_code, 429)
+                self.assertEqual(browser.get("/api/allowance").json()["remaining"], 3)
+            speaker.invoke.assert_not_called()
+            self.assertEqual(browser.post("/api/start", json=payload).status_code, 200)
+            for revision in range(4):
+                response = browser.post("/api/advance", json={**keys, "revision":revision})
+                self.assertEqual(response.status_code, 200, response.text)
+            paused = response.json()
+            self.assertEqual((paused["revision"], paused["usage"]["requests"]), (4, 3))
+            lease, = storage.cosmos()._read("leases")["runs"].values()
+            expected = spending.upper_cost(providers.JUDGE, providers.MAX_INPUT, providers.JUDGE_LIMIT)
+            expected += 2 * spending.upper_cost(providers.SPEAKER, providers.MAX_INPUT, providers.SPEAKER_LIMIT)
+            self.assertEqual(lease["judge_hold"], expected)
+        with TestClient(api.app, headers=headers) as browser:
+            recovery = dict(code=keys["code"])
+            self.assertEqual(browser.post("/api/read", json=recovery).json(), paused)
+            self.assertEqual(browser.post("/api/advance", json={**keys, "revision":3}).json(), paused)
+            self.assertEqual(speaker.invoke.call_count, 3)
+            for revision in range(4, 12):
+                response = browser.post("/api/advance", json={**keys, "revision":revision})
+                self.assertEqual(response.status_code, 200, response.text)
+            final = response.json()
+            self.assertEqual((final["status"], len(final["turns"]), final["usage"]["requests"]), ("complete", 10, 11))
+            self.assertEqual(storage.cosmos()._read("leases")["runs"], {})
+        resumed = json.loads(speaker.invoke.call_args_list[3].args[0][1].content)
+        self.assertEqual(resumed["latest"]["turn"], "pro-2")
+        self.assertEqual(len(resumed["record"]["con"]), 1)
+        self.assertEqual(speaker.invoke.call_count, 10)
+        judge.invoke.assert_called_once()
 
     def test_api_recovers_across_restart_and_rejects_duplicate_step(self):
         code, owner = secrets.token_urlsafe(32), secrets.token_urlsafe(32)

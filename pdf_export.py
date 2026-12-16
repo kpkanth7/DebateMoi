@@ -182,10 +182,11 @@ def _transcript(pdf, record):
         for question in record["questions"]:
             pdf.paragraph(question)
         pdf.ln(6)
-    for index, stage in enumerate(STAGES, 1):
-        turns = [t for t in record["turns"] if t["round"] == index]
-        if not turns:
-            continue
+    by_id = {turn["id"]: turn for turn in record["turns"]}
+    for index in sorted({turn["round"] for turn in by_id.values()}):
+        turns = sorted((turn for turn in by_id.values() if turn["round"] == index),
+                       key=lambda turn: turn.get("sequence", 0))
+        stage = turns[0].get("phase", "").capitalize() or STAGES[min(index-1, len(STAGES)-1)]
         title = f"Round {index}   /   {stage}"
         pdf.section = title
         if index > 1 and pdf.get_y() > 158:
@@ -196,9 +197,11 @@ def _transcript(pdf, record):
         for turn in turns:
             pro = turn["side"] == "pro"
             side = turn["side"].title()
-            label = side
-            if turn["reply"]:
-                label += f"     /     Reply to {'Con' if pro else 'Pro'}, round {index-1}"
+            label = f"{turn['speaker']} ({side})" if turn.get("speaker") else side
+            reply = by_id.get(turn["reply"])
+            if reply:
+                action = "Builds on" if turn.get("relation") == "build" else "Reply to"
+                label += f"     /     {action} {reply.get('speaker') or reply['side'].title()}, round {reply['round']}"
             pdf.room(25)
             pdf.label(label, PRO if pro else CON)
             pdf.paragraph(turn["text"], 12, 6.3, serif=True, continuation=f"Round {index}, {side}")

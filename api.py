@@ -86,14 +86,20 @@ def visitor(request):
     return hashlib.sha256(address.encode()).hexdigest()
 
 
+def custom_available():
+    backend = storage.mode()
+    return backend == "cosmos" if azure_hostname() else backend in ("sqlite", "cosmos")
+
+
 @app.get("/api/allowance")
 def allowance(request: Request):
+    custom = custom_available()
     try:
         remaining = sessions.remaining(visitor(request))
         providers.preflight(providers.SPEAKER)
     except (sqlite3.Error, spending.BudgetBlocked, storage.StorageUnavailable, sessions.SessionError):
-        return {"available": False, "remaining": 0}
-    return {"available": True, "remaining": remaining}
+        return {"available": False, "remaining": 0, "custom_available": custom}
+    return {"available": True, "remaining": remaining, "custom_available": custom}
 
 
 @app.post("/api/{action}")
@@ -115,7 +121,13 @@ def operation(action: str, body: dict, request: Request):
         if action == "start":
             if not isinstance(body.get("topic"), str):
                 return error(400, "Enter a motion.")
-            sessions.start(body["topic"], code, owner, visitor(request), body.get("previous"))
+            if "lineup" in body:
+                if not custom_available():
+                    return error(403, "Custom debates require durable storage on the hosted app.")
+                if not isinstance(body["lineup"], dict):
+                    return error(400, "Choose a lineup for Custom.")
+            sessions.start(body["topic"], code, owner, visitor(request), body.get("previous"),
+                           lineup=body.get("lineup"))
         elif action == "advance":
             if type(body.get("revision")) is not int:
                 return error(400, "Missing debate revision.")

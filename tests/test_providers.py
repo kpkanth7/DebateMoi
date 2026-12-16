@@ -33,6 +33,9 @@ class WireTests(OfflineTest):
         if model == providers.JUDGE:
             view = json.loads(body["messages"][-1]["content"])
             content = assessment(view)
+        elif body.get("response_format"):
+            content = json.dumps(dict(speech="A valid turn with a specific claim.", takeaway="A specific claim",
+                                      anchor="specific claim", target=None, relation=None))
         else:
             content = "A valid turn."
         message = dict(role="assistant", content=content)
@@ -86,6 +89,33 @@ class WireTests(OfflineTest):
         self.assertTrue(schema["strict"])
         self.assertFalse(schema["schema"]["additionalProperties"])
         self.assertIn("citations", schema["schema"]["required"])
+
+    def test_custom_speech_and_note_use_one_structured_request(self):
+        for model in providers.SPEAKERS:
+            with self.subTest(model=model):
+                self.sent.clear()
+                llm = providers.client(model, http_client=self.http)
+                result, tokens = providers.request(llm, MESSAGES, model, "pro", 1, model, record=True)
+                self.assertEqual((result[0], result[1]["anchor"], tokens),
+                                 ("A valid turn with a specific claim.", "specific claim", 40))
+                self.assertEqual(len(self.sent), 1)
+                _, body = self.sent[0]
+                self.assertEqual(body["response_format"], providers.speech_format(model))
+                self.assertEqual(len(spending.attempts(model)), 1)
+
+    def test_custom_truncated_structured_speech_uses_existing_single_retry(self):
+        def truncate_once(request):
+            payload = self.respond(request).json()
+            if len(self.sent) == 1:
+                payload["choices"][0]["message"]["content"] = '{"speech":"A complete'
+                payload["choices"][0]["finish_reason"] = "length"
+            return httpx.Response(200, json=payload)
+
+        with httpx.Client(transport=httpx.MockTransport(truncate_once)) as http:
+            llm = providers.client(providers.SPEAKER, http_client=http)
+            value, _ = providers.request(llm, MESSAGES, "run", "pro", 1, providers.SPEAKER, record=True)
+        self.assertEqual(value[0], "A valid turn with a specific claim.")
+        self.assertEqual([x["outcome"] for x in spending.attempts("run")], ["truncated", "ok"])
 
     def test_complete_graph_with_real_clients_and_only_one_sanitized_trace(self):
         os.environ.update(LANGCHAIN_TRACING_V2="true", LANGCHAIN_API_KEY="private-key",

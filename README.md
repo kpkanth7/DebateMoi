@@ -1,6 +1,6 @@
 # DebateMoi
 
-DebateMoi turns a topic into a three-round debate. Two model-backed speakers argue opposite sides, then a separate judge scores their arguments and quotes the passages that shaped its verdict. Read the full exchange, reopen a saved debate or download it as a PDF.
+DebateMoi turns a topic into a debate with a scored verdict. Run three rounds with two anonymous speakers in Default, or choose a two-, four-, or six-person lineup for five rounds in Custom. A separate judge quotes the passages that shaped its decision. Read the full exchange, reopen a saved debate or download it as a PDF.
 
 **[Try the live demo on Azure](https://debatemoi.ashysea-f14ae463.eastus2.azurecontainerapps.io/)** · [View test and deploy runs](https://github.com/kpkanth7/DebateMoi/actions/workflows/deploy.yml)
 
@@ -8,7 +8,7 @@ DebateMoi turns a topic into a three-round debate. Two model-backed speakers arg
 
 1. Open **Should public transit be free?** under **Explore sample debates**. Samples let you try the reader, verdict and exports without a key or a live model call.
 2. Read the arguments and reveal the verdict. Follow a cited quotation back to its argument. Export a decision brief or the full transcript as a PDF.
-3. For a live run, enter a topic and choose **Start debate**. Keep the original tab open to advance the rounds. Copy the private recovery code to reopen the saved transcript later.
+3. For a live run, enter a topic and choose **Start debate** in Default. In Custom, choose **Choose debaters** and fill both teams before starting. Keep the original tab open to advance the rounds. Copy the private recovery code to reopen the saved transcript later.
 
 Azure Container Apps can take a moment to start from zero replicas. If live starts are unavailable or the allowance is exhausted, you can still explore the samples.
 
@@ -16,8 +16,8 @@ Azure Container Apps can take a moment to start from zero replicas. If live star
 
 ![The browser advances a debate over HTTPS. FastAPI and LangGraph run in Azure Container Apps, reserve model spend before calling OpenAI, and use managed identity to save checkpoints and spending records in Cosmos DB.](docs/debate.svg)
 
-- **Speakers.** GPT-6 Luna argues both sides with two different styles drawn from eight. Each side sees the same completed history at the start of each round. For topics that match the framing heuristic, Luna can suggest shared questions while preserving the original wording. DeepSeek Flash is an operator-selected backup for both speakers on new runs.
-- **Judging.** GPT-6.1 Terra sees the motion, any shared questions and all six accepted arguments under anonymous labels. Python verifies the quotes against the cited turns and calculates the weighted totals. The rubric covers logic (25%), evidence (20%), rebuttal (20%), rhetoric (15%), intellectual honesty (10%) and originality (10%). The app checks quote attribution. Claims can still be false and scores can vary with argument order.
+- **Speakers.** GPT-6 Luna uses two randomly selected styles in Default and the chosen lineup in Custom. Pro and Con alternate. Each speaker gets the latest opposing speech and a compact record of earlier points from both sides, updated in the same request as the speech. For topics that match the framing heuristic, Luna can suggest shared questions while preserving the original wording. DeepSeek Flash is an operator-selected backup for both sides on new runs.
+- **Judging.** GPT-6.1 Terra receives the motion, shared questions and all accepted arguments under anonymous labels. Python verifies the quotes against the cited turns and calculates the weighted totals. The rubric covers logic (25%), evidence (20%), rebuttal (20%), rhetoric (15%), intellectual honesty (10%) and originality (10%). Claims can still be false and scores can vary with argument order.
 - **Validation and recovery.** Openings and rebuttals target 100–150 words. The app rejects speeches above 250 words, over its byte limit, or marked as cut off. A retryable turn can get one shorter rewrite if budget permits. Each accepted step is checkpointed. The original tab reconnects after a refresh and the recovery code gives read-only access from another tab. If judging fails after all arguments finish, the complete transcript can still be exported.
 
 ## How a push reaches Azure

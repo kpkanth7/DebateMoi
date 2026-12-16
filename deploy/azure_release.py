@@ -31,6 +31,9 @@ def smoke_test(host):
     with urlopen(origin + "/", timeout=35) as response:
         if b"DebateMoi" not in response.read():
             raise RuntimeError("The Azure homepage did not contain DebateMoi.")
+    with urlopen(origin + "/api/allowance", timeout=35) as response:
+        if json.load(response).get("custom_available") is not True:
+            raise RuntimeError("Azure did not advertise Custom mode. Check the Cosmos storage configuration.")
     # A fresh random recovery code returns 404 only after backend initialization.
     request = Request(
         origin + "/api/read", data=json.dumps({"code": secrets.token_urlsafe(32)}).encode(),
@@ -83,7 +86,7 @@ def main():
             except (URLError, TimeoutError):
                 time.sleep(5)
                 continue
-            print(f"{target} is ready. HTTPS and Cosmos recovery checks passed.")
+            print(f"{target} is ready. HTTPS, Custom availability and Cosmos recovery checks passed.")
             return
         if properties.get("provisioningState") == "Failed":
             raise RuntimeError(f"Azure could not provision {target}.")

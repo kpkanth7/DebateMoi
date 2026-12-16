@@ -108,6 +108,7 @@ Score A and B independently from 1 to 10 in each category. Judge substance regar
 Logic (25%) rewards sound inferences and explicit assumptions.
 Evidence (20%) rewards relevant support. Flag unverifiable claims and invented precision.
 Rebuttal (20%) rewards fair, direct answers to the strongest objection. Openings have no opponent yet.
+If speaker slots are supplied, they identify teammates. Score the case made by each side as a whole.
 Rhetoric (15%) rewards clear, memorable speech and apt emotional appeals. Eloquence cannot prove a fact.
 Honesty (10%) rewards concessions, calibrated uncertainty and fair treatment of opposing arguments.
 Originality (10%) rewards illuminating insights that change the analysis.

@@ -70,7 +70,7 @@ class SessionTests(OfflineTest):
     def test_stop_during_cutoff_blocks_repair(self):
         self.start()
         self.step(0)
-        def cancel(messages):
+        def cancel(messages, **options):
             sessions.cancel(self.code, self.owner)
             return reply("unfinished", "length")
         self.speaker.invoke.side_effect = cancel

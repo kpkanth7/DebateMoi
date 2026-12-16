@@ -1,4 +1,4 @@
-"""Three sequential Pro and Con rounds followed by a judge, checkpointed in SQLite."""
+"""Checkpointed paired debate rounds followed by a judge."""
 
 import uuid
 import hashlib
@@ -12,6 +12,8 @@ import debate
 import providers
 from agents import (
     DebateState,
+    after_con,
+    after_pro,
     plan_node,
     pro_agent_node,
     con_agent_node,
@@ -60,17 +62,14 @@ def compile_graph(checkpointer):
     # Add edges: linear flow through the debate round
     builder.add_edge(START, "plan")
     builder.add_edge("plan", "pro_agent")
-    builder.add_edge("pro_agent", "con_agent")
-    builder.add_edge("con_agent", "increment_round")
+    builder.add_conditional_edges("pro_agent", after_pro, ["con_agent", "increment_round"])
+    builder.add_conditional_edges("con_agent", after_con, ["pro_agent", "increment_round"])
 
     # Conditional routing: continue debating or go to judge
     builder.add_conditional_edges(
         "increment_round",
         should_continue,
-        {
-            "continue": "pro_agent",
-            "judge": "judge",
-        },
+        ["pro_agent", "con_agent", "judge"],
     )
 
     builder.add_edge("judge", END)
@@ -97,18 +96,18 @@ def create_graph(db_path: str = "database.db"):
 
 
 def get_initial_state(topic: str, max_rounds: int = 3, *, speaker_model=providers.SPEAKER,
-                      previous_styles=()) -> dict:
+                      previous_styles=(), lineup=None, mini_record=False) -> dict:
     """Freeze private roles and presentation order for the lifetime of this debate."""
-    return {
+    state = {
         "run_id": str(uuid.uuid4()),
         "speaker_model": speaker_model,
         "judge_model": providers.JUDGE,
         "topic": topic,
-        "styles": debate.draw(previous_styles),
+        "styles": debate.draw(previous_styles) if lineup is None else {},
         "judge_first": secrets.choice(("pro", "con")),
         "questions": [],
         "current_round": 1,
-        "max_rounds": max_rounds,
+        "max_rounds": max_rounds if lineup is None else debate.CUSTOM_ROUNDS,
         "arguments_for": [],
         "arguments_against": [],
         "verdict": "",
@@ -119,3 +118,8 @@ def get_initial_state(topic: str, max_rounds: int = 3, *, speaker_model=provider
         "budget_exceeded": False,
         "messages": [],
     }
+    if lineup is not None:
+        state.update(lineup=lineup, schedule=debate.speaking_order(lineup))
+    if mini_record or lineup is not None:
+        state["mini_record"] = True
+    return state

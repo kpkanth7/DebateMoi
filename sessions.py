@@ -117,18 +117,22 @@ def authorized(row, owner=None):
     return row
 
 
-def start(topic, code, owner, visitor, previous=None):
+def start(topic, code, owner, visitor, previous=None, *, lineup=None):
     topic = topic.strip()
-    if not 1 <= len(topic) <= 200 or any(ord(c) < 32 and c not in "\n\t\r" for c in topic):
+    if not 1 <= len(topic) <= 200 or any(
+        (ord(c) < 32 and c not in "\n\t\r") or 0xD800 <= ord(c) <= 0xDFFF for c in topic
+    ):
         raise SessionError(400, "Enter a motion of 1 to 200 characters.")
+    if lineup is not None and not debate.valid_lineup(lineup):
+        raise SessionError(400, "Choose one to three different debaters per side. Both sides must have the same size.")
     if code == owner:
         raise SessionError(400, "Separate credentials are required.")
     key, control = digest(code).hex(), digest(owner).hex()
 
     def check_duplicate(row):
         prior = authorized(row, control)
-        if prior["initial"]["topic"] != topic:
-            raise SessionError(409, "Start a new debate for a different motion.")
+        if prior["initial"]["topic"] != topic or prior["initial"].get("lineup") != lineup:
+            raise SessionError(409, "Start a new debate for a different motion or lineup.")
 
     with stored() as (_, store):
         current = store.read_run(key)
@@ -142,8 +146,8 @@ def start(topic, code, owner, visitor, previous=None):
                     last = prior["initial"]["styles"].values()
             except SessionError:
                 pass
-        state = graph.get_initial_state(topic, previous_styles=last)
-        providers.preflight(state["speaker_model"], debate.needs_plan(topic))
+        state = graph.get_initial_state(topic, previous_styles=last, lineup=lineup, mini_record=True)
+        providers.preflight(state["speaker_model"], debate.needs_plan(topic), speeches=state["max_rounds"] * 2)
         now = time.time()
         row = dict(tid=str(uuid.uuid4()), owner=control, initial=state, status="ready",
                    revision=0, started=now, updated=now, detail="")
@@ -188,9 +192,15 @@ def read(code, *, export=False):
             return state
         stage = pending[0] if pending else ("plan" if status in ACTIVE else "")
         if stage == "increment_round":
-            stage = "judge" if state["current_round"] >= state["max_rounds"] else "pro_agent"
+            rnd = state["current_round"] + 1
+            stage = "judge" if rnd > state["max_rounds"] else debate.round_leader(state, rnd) + "_agent"
+        current_turn = None
+        if state.get("schedule") and status in ACTIVE and stage in ("pro_agent", "con_agent"):
+            rnd = state["current_round"] + int(pending[:1] == ("increment_round",))
+            side = stage.split("_")[0]
+            current_turn = dict(side=side, round=rnd, **debate.speaker_details(state, side, rnd))
         return dict(**reading(state), status=status, detail=detail, revision=row["revision"],
-                    started=row["started"], stage=stage)
+                    started=row["started"], stage=stage, current_turn=current_turn)
 
 
 def cancel(code, owner):

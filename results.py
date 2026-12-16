@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 
+from debate import round_leader
 from verdict import parse_verdict, score_labels
 
 WEB = Path(__file__).with_name("web")
@@ -24,9 +25,16 @@ def reading(state):
     for side, field in (("pro", "arguments_for"), ("con", "arguments_against")):
         for t in state.get(field, []):
             n = t["round"]
-            turns.append(dict(id=f"{side}-{n}", side=side, round=n, text=t["content"],
-                              reply=f"{'con' if side == 'pro' else 'pro'}-{n-1}"
-                              if n > 1 and t.get("reply_to") else None))
+            turn = dict(id=f"{side}-{n}", side=side, round=n, text=t["content"],
+                        reply=f"{'con' if side == 'pro' else 'pro'}-{n-1}"
+                        if n > 1 and t.get("reply_to") else None)
+            if t.get("speaker"):
+                turn.update(speaker=t["speaker"], phase=t["phase"])
+            if state.get("lead_order") or state.get("mini_record"):
+                turn["sequence"] = 2 * (n-1) + 1 + int(side != round_leader(state, n))
+            if t.get("target"):
+                turn.update(reply=t["target"], relation=t["relation"])
+            turns.append(turn)
     scores = parse_verdict(state.get("judge_scores"))
     if scores:
         scores["labels"] = score_labels(scores)
